@@ -1,0 +1,33 @@
+{
+  "title": "Atomic file lock lifecycle",
+  "vars": ["pc", "lockHeld"],
+  "state_labels": {
+    "pc=[w1 |-> \"idle\", w2 |-> \"idle\"], lockHeld=FALSE": "Both idle (lock free)",
+    "pc=[w1 |-> \"inside\", w2 |-> \"idle\"], lockHeld=TRUE": "One inside, one idle (lock held)",
+    "pc=[w1 |-> \"idle\", w2 |-> \"inside\"], lockHeld=TRUE": "One inside, one idle (lock held)",
+    "pc=[w1 |-> \"inside\", w2 |-> \"done\"], lockHeld=TRUE": "One inside, one done (lock held)",
+    "pc=[w1 |-> \"done\", w2 |-> \"inside\"], lockHeld=TRUE": "One inside, one done (lock held)",
+    "pc=[w1 |-> \"done\", w2 |-> \"idle\"], lockHeld=FALSE": "One done, one idle (lock free)",
+    "pc=[w1 |-> \"idle\", w2 |-> \"done\"], lockHeld=FALSE": "One done, one idle (lock free)",
+    "pc=[w1 |-> \"done\", w2 |-> \"done\"], lockHeld=FALSE": "All done (lock free)",
+    "pc=[w1 |-> \"checked\", w2 |-> \"idle\"], lockHeld=FALSE": "One checked free, one idle (lock free)",
+    "pc=[w1 |-> \"idle\", w2 |-> \"checked\"], lockHeld=FALSE": "One checked free, one idle (lock free)",
+    "pc=[w1 |-> \"checked\", w2 |-> \"checked\"], lockHeld=FALSE": "Both checked free (lock free)",
+    "pc=[w1 |-> \"inside\", w2 |-> \"checked\"], lockHeld=TRUE": "One inside, one checked (lock held)",
+    "pc=[w1 |-> \"checked\", w2 |-> \"inside\"], lockHeld=TRUE": "One inside, one checked (lock held)",
+    "pc=[w1 |-> \"inside\", w2 |-> \"inside\"], lockHeld=TRUE": "Both inside (lock held)"
+  },
+  "action_labels": {
+    "AcquireSuccess(\"w1\")": "acquire lock",
+    "AcquireSuccess(\"w2\")": "acquire lock",
+    "AcquireBusy(\"w1\")": "observe busy",
+    "AcquireBusy(\"w2\")": "observe busy",
+    "Release(\"w1\")": "release lock",
+    "Release(\"w2\")": "release lock",
+    "CheckFree(\"w1\")": "check free",
+    "CheckFree(\"w2\")": "check free",
+    "CreateLock(\"w1\")": "create lock",
+    "CreateLock(\"w2\")": "create lock"
+  },
+  "hide_actions": ["AllDone"]
+}

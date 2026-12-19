@@ -1,0 +1,33 @@
+{
+  "example": "service-reload-rollback",
+  "spec": "ServiceReloadRollback.tla",
+  "cfg": "ServiceReloadRollback.cfg",
+  "view": "view.json",
+  "test_cmd": [
+    "node",
+    "--test",
+    "reloader.test.mjs"
+  ],
+  "mutations": [
+    {
+      "id": "clear-rollback-early",
+      "description": "Clear rollbackTarget during candidate activation before reload confirmation",
+      "expected_status": "violation",
+      "expected_invariant": "KnownGoodRollbackPreserved",
+      "spec_edits": [
+        {
+          "file": "ServiceReloadRollback.tla",
+          "find": "\\* examples/service-reload-rollback/reloader.mjs:40-48: swap activeConfig while preserving rollbackTarget\nActivateCandidate ==\n    /\\ phase = \"reloading\"\n    /\\ candidateConfig /= None\n    /\\ activeConfig' = candidateConfig\n    /\\ candidateConfig' = None\n    /\\ phase' = \"candidate_active\"\n    /\\ UNCHANGED <<rollbackTarget, stopRequested, reloadSucceeded>>",
+          "replace": "\\* Buggy activation: clears rollbackTarget before the candidate is confirmed\nActivateCandidate ==\n    /\\ phase = \"reloading\"\n    /\\ candidateConfig /= None\n    /\\ activeConfig' = candidateConfig\n    /\\ candidateConfig' = None\n    /\\ rollbackTarget' = None\n    /\\ phase' = \"candidate_active\"\n    /\\ UNCHANGED <<stopRequested, reloadSucceeded>>"
+        }
+      ],
+      "code_edits": [
+        {
+          "file": "reloader.mjs",
+          "find": "    // Preserve rollbackTarget until confirmReload() or rollback() completes.",
+          "replace": "    this.rollbackTarget = null;"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,2037 @@
+#!/usr/bin/env python3
+"""Unified CLI and orchestration engine for tla-agent-kit.
+
+Subcommands:
+    doctor          Check Python, git, Java, and SHA-256-verified tla2tools.jar.
+    fetch-tlc       Download and verify pinned tla2tools.jar into cache.
+    demo            Run bundled examples and mutation verification end to end.
+    init            Vendor tools/tla/, workflow, skills, and AGENTS.md block into a repo.
+    install-skills  Install the 4 agent skills into project or user skill folders.
+    lock            Generate or check canonical tla.lock.json for tracked models.
+    verify          Run drift check, strict TLC on all models, and lock reconciliation.
+    check           Delegate directly to run_tlc.py.
+    drift           Delegate directly to check_spec_drift.py.
+    statechart      Delegate directly to statechart.py.
+    verify-vendor   Verify .vendor-manifest.json and/or kit vendored file byte-identity.
+    sync-skills     Sync canonical tools/tla/ files into skills/*/scripts/.
+
+Exit codes:
+    0  Verified pass or action completed cleanly.
+    2  Verification, drift, coverage, mutation, lock, or vendor-drift finding.
+    1  Operational, usage, prerequisite, integrity, or runtime error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, NoReturn, Optional, Sequence, Set, Tuple
+
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+import check_spec_drift  # noqa: E402
+import run_tlc  # noqa: E402
+import statechart  # noqa: E402
+
+KIT_ROOT = _TOOLS_DIR.parent.parent
+
+VENDOR_FILES: Tuple[str, ...] = (
+    "check_spec_drift.py",
+    "kit.py",
+    "run_tlc.py",
+    "statechart.py",
+    "tla2tools.lock.json",
+)
+
+VENDOR_NOTICE_FILES: Tuple[str, ...] = (
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+)
+
+SKILL_NAMES: Tuple[str, ...] = (
+    "state-machine-audit",
+    "statechart",
+    "create-formal-verification-skill",
+    "maintain-formal-verification-skill",
+)
+
+SKILL_SYNC_PAIRS: Tuple[Tuple[str, str], ...] = (
+    ("tools/tla/run_tlc.py", "skills/state-machine-audit/scripts/run_tlc.py"),
+    (
+        "tools/tla/check_spec_drift.py",
+        "skills/state-machine-audit/scripts/check_spec_drift.py",
+    ),
+    (
+        "tools/tla/tla2tools.lock.json",
+        "skills/state-machine-audit/scripts/tla2tools.lock.json",
+    ),
+    ("tools/tla/statechart.py", "skills/statechart/scripts/statechart.py"),
+    ("tools/tla/run_tlc.py", "skills/statechart/scripts/run_tlc.py"),
+    (
+        "tools/tla/tla2tools.lock.json",
+        "skills/statechart/scripts/tla2tools.lock.json",
+    ),
+)
+
+DEMO_EXAMPLES: Tuple[str, ...] = (
+    "atomic-file-lock",
+    "service-reload-rollback",
+)
+
+AGENTS_BEGIN_MARKER = "<!-- tla-agent-kit:begin -->"
+AGENTS_END_MARKER = "<!-- tla-agent-kit:end -->"
+
+AGENTS_GUIDANCE_BLOCK = """<!-- tla-agent-kit:begin -->
+## Formal Verification (tla-agent-kit)
+
+This repository uses vendored `tools/tla/` scripts for TLA+ verification,
+source-anchor drift checking, and lockfile enforcement.
+
+- Run full verification before opening or merging changes to covered code:
+  `python3 -I tools/tla/kit.py verify --format text`
+- Update `tla.lock.json` after intentionally adding, renaming, or removing
+  models, `Next` actions, `INVARIANTS`, or `helper_modules`:
+  `python3 -I tools/tla/kit.py lock`
+- Compile a Mermaid statechart for a spec:
+  `python3 -I tools/tla/kit.py statechart path/to/Spec.tla --out /tmp/spec-chart`
+- Omit `@sync-commit:` in in-repo `.tla` specs and use repo-relative `file:line`
+  anchors (for example `\\* src/lock.py:42`) so squash-merges stay green.
+- Installed agent skills: `state-machine-audit`, `statechart`,
+  `create-formal-verification-skill`, and `maintain-formal-verification-skill`.
+<!-- tla-agent-kit:end -->
+"""
+
+_BLOCK_COMMENT_RE = re.compile(r"\(\*.*?\*\)", re.DOTALL)
+_INVARIANTS_HEADER_RE = re.compile(r"^\s*INVARIANTS?\b(.*)$")
+_CFG_SECTION_RE = re.compile(
+    r"^\s*(?:INIT|NEXT|SPECIFICATION|INVARIANT|INVARIANTS|PROPERTY|PROPERTIES|"
+    r"CONSTANT|CONSTANTS|CONSTRAINT|CONSTRAINTS|ACTION_CONSTRAINT|"
+    r"ACTION_CONSTRAINTS|SYMMETRY|VIEW|CHECK_DEADLOCK|ALIAS|POSTCONDITION|"
+    r"TERMINAL)\b"
+)
+
+
+class KitArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that normalizes CLI usage errors to exit code 1."""
+
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
+
+
+def parse_cfg_invariants(cfg_path: Path) -> List[str]:
+    """Extract sorted unique invariant names from INVARIANT/INVARIANTS sections."""
+    text = cfg_path.read_text(encoding="utf-8", errors="replace")
+    without_blocks = _BLOCK_COMMENT_RE.sub("", text)
+    found: Set[str] = set()
+    in_invariants = False
+    for raw_line in without_blocks.splitlines():
+        code_part, _, _ = raw_line.partition(r"\*")
+        stripped = code_part.strip()
+        if not stripped:
+            continue
+        m_inv = _INVARIANTS_HEADER_RE.match(code_part)
+        if m_inv:
+            in_invariants = True
+            for tok in m_inv.group(1).split():
+                if tok:
+                    found.add(tok)
+            continue
+        if _CFG_SECTION_RE.match(code_part):
+            in_invariants = False
+            continue
+        if in_invariants:
+            for tok in stripped.split():
+                if tok:
+                    found.add(tok)
+    return sorted(found)
+
+
+def _atomic_write_text(dest: Path, content: str) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(dest.parent),
+            prefix=f".{dest.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(str(tmp_path), str(dest))
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def _probe_git() -> Tuple[bool, Optional[str]]:
+    try:
+        proc = subprocess.run(
+            ["git", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    if proc.returncode != 0:
+        return False, proc.stderr.strip() or f"exit code {proc.returncode}"
+    return True, proc.stdout.strip()
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    py_ver = (
+        f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    )
+    py_ok = sys.version_info >= (3, 9)
+    git_ok, git_info = _probe_git()
+
+    lock_ok = True
+    lock_detail: Dict[str, Any] = {}
+    lock_err: Optional[str] = None
+    try:
+        ver, url, sha = run_tlc.resolve_locked_release(version=args.tla_version)
+        lock_detail = {
+            "version": ver,
+            "url": url,
+            "sha256": sha,
+            "cache_path": str(run_tlc.default_cache_jar_path(ver)),
+        }
+    except (RuntimeError, ValueError) as exc:
+        lock_ok = False
+        lock_err = str(exc)
+
+    backend = run_tlc.check_backend(
+        tla_version=args.tla_version,
+        strict=True,
+        fetch_jar=args.fetch,
+    )
+    backend_ok = backend.get("status") == "available" and bool(
+        backend.get("jar_verified")
+    )
+
+    all_ok = py_ok and git_ok and lock_ok and backend_ok
+    payload: Dict[str, Any] = {
+        "status": "ok" if all_ok else "error",
+        "python": {"ok": py_ok, "version": py_ver, "executable": sys.executable},
+        "git": {"ok": git_ok, "detail": git_info},
+        "lockfile": {
+            "ok": lock_ok,
+            "path": str(run_tlc.LOCKFILE_PATH),
+            "error": lock_err,
+            **lock_detail,
+        },
+        "tlc": backend,
+    }
+    if not backend_ok and not args.fetch:
+        payload["hint"] = (
+            "Run 'tla-kit fetch-tlc' or 'tla-kit doctor --fetch' to download "
+            "and verify the pinned tla2tools.jar."
+        )
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"doctor: {'OK' if all_ok else 'FAIL'}")
+        print(f"  [{'OK' if py_ok else 'FAIL'}] python: {py_ver} ({sys.executable})")
+        print(f"  [{'OK' if git_ok else 'FAIL'}] git: {git_info}")
+        if lock_ok:
+            print(
+                f"  [OK] lockfile: v{lock_detail['version']} "
+                f"(sha256={lock_detail['sha256'][:12]}...)"
+            )
+        else:
+            print(f"  [FAIL] lockfile: {lock_err}")
+        java_ok = bool(backend.get("java_version"))
+        print(
+            f"  [{'OK' if java_ok else 'FAIL'}] java: "
+            f"{backend.get('java_version') or backend.get('error_summary') or 'missing'}"
+        )
+        print(
+            f"  [{'OK' if backend_ok else 'FAIL'}] tla2tools.jar: "
+            f"{backend.get('jar_path') or 'not found'} "
+            f"(verified={bool(backend.get('jar_verified'))})"
+        )
+        if backend.get("error_summary") and not backend_ok:
+            print(f"  detail: {backend['error_summary']}")
+        if payload.get("hint"):
+            print(f"  hint: {payload['hint']}")
+    return 0 if all_ok else 1
+
+
+def cmd_fetch_tlc(args: argparse.Namespace) -> int:
+    try:
+        info = run_tlc.fetch_tlc_jar(
+            version=args.tla_version,
+            force=args.force,
+        )
+    except (RuntimeError, ValueError) as exc:
+        err_payload = {"status": "error", "error": str(exc)}
+        if args.json:
+            print(json.dumps(err_payload, indent=2))
+        else:
+            print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(info, indent=2))
+    else:
+        print(
+            f"[{info['status']}] tla2tools.jar v{info['version']} -> "
+            f"{info['path']} (sha256={info['sha256']})"
+        )
+    return 0
+
+
+def _resolve_under_dir(base_dir: Path, rel_path: str) -> Path:
+    base_resolved = base_dir.resolve()
+    candidate = (base_resolved / rel_path).resolve()
+    try:
+        candidate.relative_to(base_resolved)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"Edit path escapes example directory: {rel_path!r}"
+        ) from exc
+    if not candidate.is_file():
+        raise RuntimeError(f"Edit target file not found: {rel_path!r}")
+    return candidate
+
+
+def _apply_exact_edits(base_dir: Path, edits: Sequence[Dict[str, Any]]) -> None:
+    """Apply find/replace edits, asserting each find string matches exactly once."""
+    for idx, edit in enumerate(edits):
+        if not isinstance(edit, dict):
+            raise RuntimeError(f"Mutation edit #{idx} must be a JSON object.")
+        rel_file = edit.get("file")
+        find_str = edit.get("find")
+        replace_str = edit.get("replace")
+        if (
+            not isinstance(rel_file, str)
+            or not isinstance(find_str, str)
+            or not isinstance(replace_str, str)
+        ):
+            raise RuntimeError(
+                f"Mutation edit #{idx} must define string 'file', 'find', and 'replace'."
+            )
+        target = _resolve_under_dir(base_dir, rel_file)
+        text = target.read_text(encoding="utf-8")
+        count = text.count(find_str)
+        if count != 1:
+            preview = find_str[:80].replace("\n", "\\n")
+            raise RuntimeError(
+                f"Mutation edit #{idx} on {rel_file!r} expected exactly 1 match "
+                f"for {preview!r}, found {count}."
+            )
+        updated = text.replace(find_str, replace_str, 1)
+        target.write_text(updated, encoding="utf-8")
+
+
+def _normalize_test_cmd(raw_cmd: Any) -> List[str]:
+    if isinstance(raw_cmd, str):
+        tokens = shlex.split(raw_cmd)
+    elif isinstance(raw_cmd, list) and all(isinstance(t, str) for t in raw_cmd):
+        tokens = list(raw_cmd)
+    else:
+        raise RuntimeError(
+            "mutations.json 'test_cmd' must be a list of strings or string."
+        )
+    if not tokens:
+        raise RuntimeError("mutations.json 'test_cmd' must not be empty.")
+    if tokens[0] in ("python", "python3"):
+        tokens[0] = sys.executable
+    return tokens
+
+
+def _run_test_cmd(cmd: Sequence[str], cwd: Path, timeout: int = 120) -> Dict[str, Any]:
+    try:
+        proc = subprocess.run(
+            list(cmd),
+            cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {
+            "returncode": None,
+            "stdout": "",
+            "stderr": str(exc),
+            "error": str(exc),
+        }
+    return {
+        "returncode": proc.returncode,
+        "stdout": proc.stdout,
+        "stderr": proc.stderr,
+        "error": None,
+    }
+
+
+def _copy_example_tree(src: Path, dst: Path) -> None:
+    shutil.copytree(
+        src,
+        dst,
+        ignore=shutil.ignore_patterns(
+            "__pycache__", "*.pyc", ".mypy_cache", ".ruff_cache"
+        ),
+    )
+
+
+def _run_single_demo(
+    example_name: str,
+    offline: bool,
+    keep_temp: bool,
+    tla_version: Optional[str],
+    allow_unpinned_jar: bool,
+) -> Tuple[Dict[str, Any], int]:
+    example_dir = KIT_ROOT / "examples" / example_name
+    mutations_path = example_dir / "mutations.json"
+    if not example_dir.is_dir() or not mutations_path.is_file():
+        return (
+            {
+                "example": example_name,
+                "status": "error",
+                "error": f"Example or mutations.json not found at {mutations_path}",
+            },
+            1,
+        )
+
+    try:
+        manifest = json.loads(mutations_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return (
+            {
+                "example": example_name,
+                "status": "error",
+                "error": f"Failed to parse {mutations_path}: {exc}",
+            },
+            1,
+        )
+
+    if not isinstance(manifest, dict):
+        return (
+            {
+                "example": example_name,
+                "status": "error",
+                "error": f"{mutations_path} must contain a JSON object.",
+            },
+            1,
+        )
+
+    spec_rel = manifest.get("spec")
+    cfg_rel = manifest.get("cfg")
+    view_rel = manifest.get("view")
+    mutations = manifest.get("mutations")
+    if not isinstance(spec_rel, str) or not isinstance(cfg_rel, str):
+        return (
+            {
+                "example": example_name,
+                "status": "error",
+                "error": f"{mutations_path} must define string 'spec' and 'cfg'.",
+            },
+            1,
+        )
+    if not isinstance(mutations, list) or not mutations:
+        return (
+            {
+                "example": example_name,
+                "status": "error",
+                "error": f"{mutations_path} must define a non-empty 'mutations' list.",
+            },
+            1,
+        )
+
+    try:
+        test_cmd = _normalize_test_cmd(manifest.get("test_cmd"))
+    except RuntimeError as exc:
+        return {"example": example_name, "status": "error", "error": str(exc)}, 1
+
+    work_root = Path(tempfile.mkdtemp(prefix=f"tla-kit-demo-{example_name}-"))
+    fetch_jar = not offline
+    exit_code = 0
+
+    try:
+        # (a) Original baseline
+        orig_dir = work_root / "original"
+        _copy_example_tree(example_dir, orig_dir)
+        orig_spec = _resolve_under_dir(orig_dir, spec_rel)
+        orig_cfg = _resolve_under_dir(orig_dir, cfg_rel)
+
+        baseline_tlc = run_tlc.run_model_check(
+            spec=orig_spec,
+            config=orig_cfg,
+            strict=True,
+            tla_version=tla_version,
+            fetch_jar=fetch_jar,
+            allow_unpinned_jar=allow_unpinned_jar,
+        )
+        tlc_code = run_tlc.exit_code_for(baseline_tlc)
+        if tlc_code == 1:
+            return (
+                {
+                    "example": example_name,
+                    "status": "error",
+                    "error": baseline_tlc.get("error_summary")
+                    or "TLC failed to run on baseline.",
+                    "baseline": {"tlc": baseline_tlc},
+                    **({"temp_dir": str(work_root)} if keep_temp else {}),
+                },
+                1,
+            )
+
+        baseline_tlc_ok = (
+            baseline_tlc.get("status") == "pass"
+            and len(baseline_tlc.get("dead_actions") or []) == 0
+        )
+        baseline_test = _run_test_cmd(test_cmd, orig_dir)
+        baseline_test_ok = baseline_test["returncode"] == 0
+
+        if not baseline_tlc_ok or not baseline_test_ok:
+            exit_code = 2
+
+        mutation_reports: List[Dict[str, Any]] = []
+        for idx, mut in enumerate(mutations):
+            if not isinstance(mut, dict):
+                raise RuntimeError(f"Mutation #{idx} must be a JSON object.")
+            mut_id = str(mut.get("id") or f"mut-{idx + 1}")
+            mut_desc = str(mut.get("description") or "")
+            expected_status = str(mut.get("expected_status") or "violation")
+            expected_inv_raw = mut.get("expected_invariant")
+            expected_inv = (
+                str(expected_inv_raw).strip()
+                if isinstance(expected_inv_raw, str) and expected_inv_raw.strip()
+                else None
+            )
+            spec_edits = mut.get("spec_edits") or []
+            code_edits = mut.get("code_edits") or []
+            if not isinstance(spec_edits, list) or not isinstance(code_edits, list):
+                raise RuntimeError(
+                    f"Mutation {mut_id!r} spec_edits and code_edits must be lists."
+                )
+
+            mut_dir = (
+                work_root
+                / f"mutation-{idx + 1}-{re.sub(r'[^A-Za-z0-9_.-]+', '_', mut_id)}"
+            )
+            _copy_example_tree(example_dir, mut_dir)
+
+            _apply_exact_edits(mut_dir, spec_edits)
+            mut_spec = _resolve_under_dir(mut_dir, spec_rel)
+            mut_cfg = _resolve_under_dir(mut_dir, cfg_rel)
+            mut_view: Dict[str, Any] = {}
+            if isinstance(view_rel, str) and view_rel.strip():
+                mut_view = statechart.load_view(_resolve_under_dir(mut_dir, view_rel))
+
+            mut_tlc = run_tlc.run_model_check(
+                spec=mut_spec,
+                config=mut_cfg,
+                workers="1",
+                coverage=True,
+                verify_jar=not allow_unpinned_jar,
+                tla_version=tla_version,
+                fetch_jar=fetch_jar,
+                allow_unpinned_jar=allow_unpinned_jar,
+            )
+            if run_tlc.exit_code_for(mut_tlc) == 1:
+                raise RuntimeError(
+                    f"TLC operational error on mutation {mut_id!r}: "
+                    f"{mut_tlc.get('error_summary') or mut_tlc.get('status')}"
+                )
+
+            chart_dir = mut_dir / "_statechart_out"
+            chart_summary = statechart.compile_statechart(
+                spec=mut_spec,
+                config=mut_cfg,
+                out_dir=chart_dir,
+                view=mut_view,
+                tla_version=tla_version,
+                fetch_jar=fetch_jar,
+                allow_unpinned_jar=allow_unpinned_jar,
+            )
+            chart_mmd_path = chart_dir / "chart.mmd"
+            chart_mmd = (
+                chart_mmd_path.read_text(encoding="utf-8")
+                if chart_mmd_path.is_file()
+                else None
+            )
+
+            _apply_exact_edits(mut_dir, code_edits)
+            mut_test = _run_test_cmd(test_cmd, mut_dir)
+
+            violated_rules = [
+                str(f.get("rule"))
+                for f in (chart_summary.get("findings") or [])
+                if f.get("rule")
+            ]
+            tlc_violated = mut_tlc.get("violated_invariant")
+            if isinstance(tlc_violated, str) and tlc_violated not in violated_rules:
+                violated_rules.append(tlc_violated)
+
+            checks: List[str] = []
+            if mut_tlc.get("status") != expected_status:
+                checks.append(
+                    f"expected TLC status {expected_status!r}, got {mut_tlc.get('status')!r}"
+                )
+            if expected_inv is not None:
+                if tlc_violated != expected_inv and expected_inv not in violated_rules:
+                    checks.append(
+                        f"expected violated invariant {expected_inv!r}, "
+                        f"got TLC={tlc_violated!r} chart={violated_rules!r}"
+                    )
+                elif expected_inv not in violated_rules:
+                    checks.append(
+                        f"statechart did not record violated invariant {expected_inv!r}"
+                    )
+            if not chart_summary.get("chart_written"):
+                checks.append("statechart did not emit chart.mmd for broken model")
+            if mut_test["returncode"] is None:
+                raise RuntimeError(
+                    f"Test command failed to execute for mutation {mut_id!r}: "
+                    f"{mut_test['error']}"
+                )
+            if mut_test["returncode"] == 0:
+                checks.append(
+                    "mutated code unexpectedly passed test_cmd (expected non-zero exit)"
+                )
+
+            mut_ok = len(checks) == 0
+            if not mut_ok:
+                exit_code = 2
+
+            mutation_reports.append(
+                {
+                    "id": mut_id,
+                    "description": mut_desc,
+                    "ok": mut_ok,
+                    "expected_status": expected_status,
+                    "expected_invariant": expected_inv,
+                    "actual_status": mut_tlc.get("status"),
+                    "violated_invariant": tlc_violated,
+                    "violated_rules": violated_rules,
+                    "counterexample": mut_tlc.get("counterexample") or [],
+                    "chart_written": bool(chart_summary.get("chart_written")),
+                    "chart_mode": chart_summary.get("chart_mode"),
+                    "mermaid": chart_mmd,
+                    "test_returncode": mut_test["returncode"],
+                    "failures": checks,
+                }
+            )
+
+        report: Dict[str, Any] = {
+            "example": example_name,
+            "status": "pass" if exit_code == 0 else "failed",
+            "baseline": {
+                "tlc_ok": baseline_tlc_ok,
+                "states_generated": baseline_tlc.get("states_generated"),
+                "distinct_states": baseline_tlc.get("distinct_states"),
+                "depth": baseline_tlc.get("depth"),
+                "actions_count": len(baseline_tlc.get("actions") or []),
+                "dead_actions": baseline_tlc.get("dead_actions") or [],
+                "test_ok": baseline_test_ok,
+                "test_returncode": baseline_test["returncode"],
+            },
+            "mutations": mutation_reports,
+        }
+        if keep_temp:
+            report["temp_dir"] = str(work_root)
+        return report, exit_code
+    except (RuntimeError, ValueError, OSError, json.JSONDecodeError) as exc:
+        err_report: Dict[str, Any] = {
+            "example": example_name,
+            "status": "error",
+            "error": str(exc),
+        }
+        if keep_temp:
+            err_report["temp_dir"] = str(work_root)
+        return err_report, 1
+    finally:
+        if not keep_temp:
+            shutil.rmtree(work_root, ignore_errors=True)
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    selected = list(DEMO_EXAMPLES) if args.example == "all" else [str(args.example)]
+    reports: List[Dict[str, Any]] = []
+    overall_code = 0
+
+    for name in selected:
+        rep, code = _run_single_demo(
+            example_name=name,
+            offline=args.offline,
+            keep_temp=args.keep_temp,
+            tla_version=args.tla_version,
+            allow_unpinned_jar=args.allow_unpinned_jar,
+        )
+        reports.append(rep)
+        if code == 1:
+            overall_code = 1
+        elif code == 2 and overall_code == 0:
+            overall_code = 2
+
+    payload = {
+        "status": "pass"
+        if overall_code == 0
+        else ("failed" if overall_code == 2 else "error"),
+        "examples": reports,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return overall_code
+
+    for rep in reports:
+        print(f"=== Demo: {rep['example']} [{rep['status'].upper()}] ===")
+        if rep.get("error"):
+            print(f"  error: {rep['error']}")
+            if rep.get("temp_dir"):
+                print(f"  temp_dir: {rep['temp_dir']}")
+            continue
+        base = rep["baseline"]
+        print(
+            f"  [baseline] TLC={'PASS' if base['tlc_ok'] else 'FAIL'} "
+            f"(states={base['states_generated']}, distinct={base['distinct_states']}, "
+            f"depth={base['depth']}, actions={base['actions_count']}, "
+            f"dead={len(base['dead_actions'])}) | "
+            f"tests={'PASS' if base['test_ok'] else 'FAIL'} "
+            f"(rc={base['test_returncode']})"
+        )
+        for mut in rep.get("mutations") or []:
+            tag = "CAUGHT" if mut["ok"] else "FAILED"
+            print(
+                f"  [mutation:{mut['id']}] {tag} - {mut['description']} "
+                f"(tlc={mut['actual_status']}, invariant={mut['violated_invariant']}, "
+                f"test_rc={mut['test_returncode']})"
+            )
+            for fail in mut.get("failures") or []:
+                print(f"    failure: {fail}")
+            if args.broken:
+                trace = mut.get("counterexample") or []
+                if trace:
+                    print("  --- Counterexample trace ---")
+                    for state_block in trace:
+                        for line in state_block.splitlines():
+                            print(f"    {line}")
+                        print("")
+                mermaid = mut.get("mermaid")
+                if mermaid:
+                    print("  --- Mermaid stateDiagram-v2 ---")
+                    print(mermaid.rstrip())
+        if rep.get("temp_dir"):
+            print(f"  temp_dir: {rep['temp_dir']}")
+    print(f"demo summary: {payload['status']} ({len(reports)} example(s))")
+    return overall_code
+
+
+def _resolve_skill_targets(
+    host: str,
+    user_level: bool,
+    project_dir: Optional[Path],
+) -> List[Path]:
+    if user_level:
+        home = Path.home()
+        mapping: Dict[str, List[Path]] = {
+            "default": [home / ".agents" / "skills", home / ".claude" / "skills"],
+            "codex": [home / ".agents" / "skills"],
+            "antigravity": [home / ".gemini" / "config" / "skills"],
+            "claude": [home / ".claude" / "skills"],
+            "cursor": [home / ".cursor" / "skills"],
+            "all": [
+                home / ".agents" / "skills",
+                home / ".claude" / "skills",
+                home / ".gemini" / "config" / "skills",
+                home / ".cursor" / "skills",
+            ],
+        }
+        return mapping[host]
+
+    base = (project_dir if project_dir is not None else Path.cwd()).resolve()
+    proj_mapping: Dict[str, List[Path]] = {
+        "default": [base / ".agents" / "skills", base / ".claude" / "skills"],
+        "codex": [base / ".agents" / "skills"],
+        "antigravity": [base / ".agents" / "skills"],
+        "claude": [base / ".claude" / "skills"],
+        "cursor": [base / ".cursor" / "skills"],
+        "all": [
+            base / ".agents" / "skills",
+            base / ".claude" / "skills",
+            base / ".cursor" / "skills",
+        ],
+    }
+    return proj_mapping[host]
+
+
+def _install_skills_impl(
+    target_roots: Sequence[Path],
+    symlink: bool,
+    force: bool,
+) -> Tuple[List[Dict[str, str]], List[str]]:
+    """Validate and install the 4 kit skills into target_roots.
+
+    Returns (installed_entries, conflicts_or_errors).
+    """
+    source_skills: Dict[str, Path] = {}
+    for name in SKILL_NAMES:
+        src = KIT_ROOT / "skills" / name
+        if not src.is_dir():
+            return [], [f"Source skill directory not found: {src}"]
+        source_skills[name] = src.resolve()
+
+    plan: List[Tuple[str, Path, Path]] = []
+    conflicts: List[str] = []
+    for root in target_roots:
+        for name in SKILL_NAMES:
+            src = source_skills[name]
+            dst = root / name
+            if dst.exists() or dst.is_symlink():
+                if not force:
+                    conflicts.append(str(dst))
+                elif not dst.is_symlink() and dst.resolve() == src:
+                    return [], [
+                        f"Refusing to overwrite source skill directory in place: {dst}"
+                    ]
+            plan.append((name, src, dst))
+
+    if conflicts:
+        return [], [
+            "Destination skill path(s) already exist (pass --force to overwrite): "
+            + ", ".join(conflicts)
+        ]
+
+    installed: List[Dict[str, str]] = []
+    for name, src, dst in plan:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.is_symlink() or dst.is_file():
+            dst.unlink()
+        elif dst.is_dir():
+            shutil.rmtree(dst)
+        if symlink:
+            os.symlink(str(src), str(dst))
+            mode = "symlink"
+        else:
+            shutil.copytree(src, dst)
+            mode = "copy"
+        installed.append({"skill": name, "dest": str(dst), "mode": mode})
+    return installed, []
+
+
+def cmd_install_skills(args: argparse.Namespace) -> int:
+    if not args.user and args.project is not None and not args.project.is_dir():
+        msg = f"Project directory not found: {args.project}"
+        if args.json:
+            print(json.dumps({"status": "error", "error": msg}, indent=2))
+        else:
+            print(f"error: {msg}", file=sys.stderr)
+        return 1
+
+    targets = _resolve_skill_targets(
+        host=args.host,
+        user_level=args.user,
+        project_dir=args.project,
+    )
+    installed, errors = _install_skills_impl(
+        target_roots=targets,
+        symlink=args.symlink,
+        force=args.force,
+    )
+    if errors:
+        if args.json:
+            print(json.dumps({"status": "error", "errors": errors}, indent=2))
+        else:
+            for err in errors:
+                print(f"error: {err}", file=sys.stderr)
+        return 1
+
+    payload = {
+        "status": "ok",
+        "scope": "user" if args.user else "project",
+        "host": args.host,
+        "installed": installed,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"Installed {len(installed)} skill target(s) (host={args.host}):")
+        for item in installed:
+            print(f"  [{item['mode']}] {item['skill']} -> {item['dest']}")
+    return 0
+
+
+def _plan_agents_md_update(agents_path: Path) -> Tuple[str, str]:
+    """Compute new AGENTS.md content and action ('create'|'append'|'update'|'unchanged')."""
+    if not agents_path.exists():
+        return AGENTS_GUIDANCE_BLOCK, "create"
+    existing = agents_path.read_text(encoding="utf-8")
+    has_begin = AGENTS_BEGIN_MARKER in existing
+    has_end = AGENTS_END_MARKER in existing
+    if has_begin != has_end:
+        raise RuntimeError(
+            f"{agents_path} has an unmatched {AGENTS_BEGIN_MARKER} / "
+            f"{AGENTS_END_MARKER} marker pair."
+        )
+    if has_begin and has_end:
+        start_idx = existing.index(AGENTS_BEGIN_MARKER)
+        end_idx = existing.index(AGENTS_END_MARKER) + len(AGENTS_END_MARKER)
+        if end_idx < start_idx:
+            raise RuntimeError(
+                f"{agents_path} has {AGENTS_END_MARKER} before {AGENTS_BEGIN_MARKER}."
+            )
+        replacement = AGENTS_GUIDANCE_BLOCK.rstrip("\n")
+        updated = existing[:start_idx] + replacement + existing[end_idx:]
+        if not updated.endswith("\n"):
+            updated += "\n"
+        action = "unchanged" if updated == existing else "update"
+        return updated, action
+
+    sep = (
+        ""
+        if not existing
+        else (
+            "\n"
+            if existing.endswith("\n\n")
+            else ("\n" if existing.endswith("\n") else "\n\n")
+        )
+    )
+    return existing + sep + AGENTS_GUIDANCE_BLOCK, "append"
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    target_repo = args.target_repo.resolve()
+    if not target_repo.is_dir():
+        msg = f"Target repository directory not found: {args.target_repo}"
+        if args.json:
+            print(json.dumps({"status": "error", "error": msg}, indent=2))
+        else:
+            print(f"error: {msg}", file=sys.stderr)
+        return 1
+
+    # Validate kit sources exist.
+    missing_sources: List[str] = []
+    for fname in VENDOR_FILES:
+        if not (_TOOLS_DIR / fname).is_file():
+            missing_sources.append(str(_TOOLS_DIR / fname))
+    for fname in VENDOR_NOTICE_FILES:
+        if not (KIT_ROOT / fname).is_file():
+            missing_sources.append(str(KIT_ROOT / fname))
+    workflow_src = KIT_ROOT / "templates" / "workflows" / "tla.yml"
+    if not args.no_workflow and not workflow_src.is_file():
+        missing_sources.append(str(workflow_src))
+    if not args.no_skills:
+        for name in SKILL_NAMES:
+            if not (KIT_ROOT / "skills" / name).is_dir():
+                missing_sources.append(str(KIT_ROOT / "skills" / name))
+    if missing_sources:
+        msg = "Missing kit source asset(s): " + ", ".join(missing_sources)
+        if args.json:
+            print(json.dumps({"status": "error", "error": msg}, indent=2))
+        else:
+            print(f"error: {msg}", file=sys.stderr)
+        return 1
+
+    # Pre-flight overwrite checks before touching target_repo.
+    conflicts: List[str] = []
+    dest_tla_dir = target_repo / "tools" / "tla"
+    for fname in (*VENDOR_FILES, *VENDOR_NOTICE_FILES, ".vendor-manifest.json"):
+        dest = dest_tla_dir / fname
+        if dest.exists() or dest.is_symlink():
+            if not args.force:
+                conflicts.append(str(dest))
+            elif (
+                fname in VENDOR_FILES
+                and dest.resolve() == (_TOOLS_DIR / fname).resolve()
+            ):
+                msg = f"Refusing to init kit onto itself: {target_repo}"
+                if args.json:
+                    print(json.dumps({"status": "error", "error": msg}, indent=2))
+                else:
+                    print(f"error: {msg}", file=sys.stderr)
+                return 1
+
+    workflow_dst = target_repo / ".github" / "workflows" / "tla.yml"
+    if not args.no_workflow and (workflow_dst.exists() or workflow_dst.is_symlink()):
+        if not args.force:
+            conflicts.append(str(workflow_dst))
+
+    skill_roots: List[Path] = []
+    if not args.no_skills:
+        skill_roots = _resolve_skill_targets(
+            host=args.host, user_level=False, project_dir=target_repo
+        )
+        for root in skill_roots:
+            for name in SKILL_NAMES:
+                dst = root / name
+                if (dst.exists() or dst.is_symlink()) and not args.force:
+                    conflicts.append(str(dst))
+
+    agents_path = target_repo / "AGENTS.md"
+    try:
+        new_agents_text, agents_action = _plan_agents_md_update(agents_path)
+    except RuntimeError as exc:
+        if args.json:
+            print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
+        else:
+            print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if conflicts:
+        msg = "Target path(s) already exist (pass --force to overwrite): " + ", ".join(
+            conflicts
+        )
+        if args.json:
+            print(
+                json.dumps(
+                    {"status": "error", "error": msg, "conflicts": conflicts},
+                    indent=2,
+                )
+            )
+        else:
+            print(f"error: {msg}", file=sys.stderr)
+        return 1
+
+    # Copy canonical tools/tla/ files, license notices, and write .vendor-manifest.json.
+    dest_tla_dir.mkdir(parents=True, exist_ok=True)
+    manifest_files: Dict[str, str] = {}
+    for fname in sorted(VENDOR_FILES):
+        src = _TOOLS_DIR / fname
+        dst = dest_tla_dir / fname
+        if dst.is_symlink():
+            dst.unlink()
+        shutil.copy2(src, dst)
+        manifest_files[fname] = run_tlc.sha256_file(dst)
+    for fname in sorted(VENDOR_NOTICE_FILES):
+        src = KIT_ROOT / fname
+        dst = dest_tla_dir / fname
+        if dst.is_symlink():
+            dst.unlink()
+        shutil.copy2(src, dst)
+        manifest_files[fname] = run_tlc.sha256_file(dst)
+    manifest_files = dict(sorted(manifest_files.items()))
+
+    manifest_data = {
+        "schema_version": 1,
+        "source": "tla-agent-kit",
+        "files": manifest_files,
+    }
+    manifest_path = dest_tla_dir / ".vendor-manifest.json"
+    _atomic_write_text(manifest_path, json.dumps(manifest_data, indent=2) + "\n")
+
+    workflow_written: Optional[str] = None
+    if not args.no_workflow:
+        workflow_dst.parent.mkdir(parents=True, exist_ok=True)
+        if workflow_dst.is_symlink():
+            workflow_dst.unlink()
+        shutil.copy2(workflow_src, workflow_dst)
+        workflow_written = str(workflow_dst)
+
+    installed_skills: List[Dict[str, str]] = []
+    if not args.no_skills:
+        installed_skills, skill_errors = _install_skills_impl(
+            target_roots=skill_roots,
+            symlink=False,
+            force=args.force,
+        )
+        if skill_errors:
+            if args.json:
+                print(json.dumps({"status": "error", "errors": skill_errors}, indent=2))
+            else:
+                for err in skill_errors:
+                    print(f"error: {err}", file=sys.stderr)
+            return 1
+
+    if agents_action != "unchanged":
+        _atomic_write_text(agents_path, new_agents_text)
+
+    payload = {
+        "status": "ok",
+        "target_repo": str(target_repo),
+        "vendored_dir": str(dest_tla_dir),
+        "manifest": str(manifest_path),
+        "vendored_files": manifest_files,
+        "workflow": workflow_written,
+        "skills": installed_skills,
+        "agents_md": {"path": str(agents_path), "action": agents_action},
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"Initialized tla-agent-kit in {target_repo}")
+        print(f"  vendored tools: {dest_tla_dir} ({len(manifest_files)} files)")
+        print(f"  manifest: {manifest_path}")
+        if workflow_written:
+            print(f"  workflow: {workflow_written}")
+        if installed_skills:
+            print(f"  skills installed: {len(installed_skills)} (host={args.host})")
+        print(f"  AGENTS.md: {agents_action} ({agents_path})")
+    return 0
+
+
+def _build_lock_from_tlc_run(
+    repo: Path,
+    tlc_result: Dict[str, Any],
+    existing_helpers: Sequence[str],
+) -> Dict[str, Any]:
+    models_map: Dict[str, Dict[str, Any]] = {}
+    for model in sorted(
+        tlc_result.get("models") or [],
+        key=lambda item: str(item.get("spec_rel") or ""),
+    ):
+        spec_rel = str(model["spec_rel"])
+        cfg_rel = str(model["cfg_rel"])
+        invariants = parse_cfg_invariants(repo / cfg_rel)
+        actions = sorted(
+            {f"{row['module']}.{row['name']}" for row in (model.get("actions") or [])}
+        )
+        models_map[spec_rel] = {
+            "cfg": cfg_rel,
+            "invariants": invariants,
+            "actions": actions,
+        }
+
+    helpers_sorted = sorted(
+        {
+            run_tlc._normalize_rel_posix(h)
+            for h in existing_helpers
+            if isinstance(h, str) and h.strip()
+        }
+    )
+    return {
+        "schema_version": 1,
+        "helper_modules": helpers_sorted,
+        "models": models_map,
+    }
+
+
+def _diff_lock_dicts(
+    expected: Dict[str, Any],
+    actual: Dict[str, Any],
+) -> List[str]:
+    diffs: List[str] = []
+    if expected.get("helper_modules") != actual.get("helper_modules"):
+        diffs.append(
+            f"helper_modules differ: locked={actual.get('helper_modules')} "
+            f"live={expected.get('helper_modules')}"
+        )
+    exp_models = expected.get("models") or {}
+    act_models = actual.get("models") or {}
+    if not isinstance(act_models, dict):
+        return ["existing tla.lock.json 'models' must be a JSON object"]
+
+    for spec in sorted(set(exp_models.keys()) - set(act_models.keys())):
+        diffs.append(f"unregistered model in repo: {spec}")
+    for spec in sorted(set(act_models.keys()) - set(exp_models.keys())):
+        diffs.append(f"deleted model still in tla.lock.json: {spec}")
+    for spec in sorted(set(exp_models.keys()) & set(act_models.keys())):
+        e = exp_models[spec]
+        a = act_models[spec]
+        if not isinstance(a, dict):
+            diffs.append(f"malformed lock entry for {spec}")
+            continue
+        if e.get("cfg") != a.get("cfg"):
+            diffs.append(
+                f"{spec}: cfg differs (locked={a.get('cfg')!r}, live={e.get('cfg')!r})"
+            )
+        if e.get("invariants") != a.get("invariants"):
+            diffs.append(
+                f"{spec}: invariants differ (locked={a.get('invariants')}, "
+                f"live={e.get('invariants')})"
+            )
+        if e.get("actions") != a.get("actions"):
+            diffs.append(
+                f"{spec}: actions differ (locked={a.get('actions')}, "
+                f"live={e.get('actions')})"
+            )
+    return diffs
+
+
+def cmd_lock(args: argparse.Namespace) -> int:
+    repo = args.repo.resolve()
+    lock_path = repo / "tla.lock.json"
+
+    existing_data: Optional[Dict[str, Any]] = None
+    existing_helpers: List[str] = []
+    if lock_path.is_file():
+        try:
+            parsed = json.loads(lock_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            msg = f"Failed to parse existing {lock_path}: {exc}"
+            if args.json:
+                print(json.dumps({"status": "error", "error": msg}, indent=2))
+            else:
+                print(f"error: {msg}", file=sys.stderr)
+            return 1
+        if not isinstance(parsed, dict):
+            msg = f"{lock_path} must contain a JSON object."
+            if args.json:
+                print(json.dumps({"status": "error", "error": msg}, indent=2))
+            else:
+                print(f"error: {msg}", file=sys.stderr)
+            return 1
+        existing_data = parsed
+        raw_helpers = parsed.get("helper_modules", [])
+        if not isinstance(raw_helpers, list) or not all(
+            isinstance(x, str) for x in raw_helpers
+        ):
+            msg = f"{lock_path} 'helper_modules' must be a list of strings."
+            if args.json:
+                print(json.dumps({"status": "error", "error": msg}, indent=2))
+            else:
+                print(f"error: {msg}", file=sys.stderr)
+            return 1
+        existing_helpers = list(raw_helpers)
+
+    tlc_res = run_tlc.run_all_models(
+        repo=repo,
+        excludes=args.exclude or [],
+        lock_file=lock_path if lock_path.is_file() else None,
+        strict=True,
+        tla_version=args.tla_version,
+        fetch_jar=args.fetch_jar,
+        allow_unpinned_jar=args.allow_unpinned_jar,
+    )
+    tlc_code = run_tlc.exit_code_for(tlc_res)
+    if tlc_code != 0:
+        payload = {
+            "status": "error" if tlc_code == 1 else "failed",
+            "lock_file": str(lock_path),
+            "error": tlc_res.get("error_summary")
+            or f"TLC verification failed ({tlc_res.get('status')}).",
+            "tlc": tlc_res,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(run_tlc.format_text(tlc_res), file=sys.stderr)
+        return tlc_code
+
+    computed = _build_lock_from_tlc_run(repo, tlc_res, existing_helpers)
+
+    if args.check:
+        if existing_data is None:
+            payload = {
+                "status": "missing",
+                "lock_file": str(lock_path),
+                "diffs": [f"{lock_path.name} does not exist; run 'tla-kit lock'."],
+            }
+            if args.json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"[FAIL] {lock_path.name} does not exist; run 'tla-kit lock'.")
+            return 2
+
+        diffs = _diff_lock_dicts(computed, existing_data)
+        if diffs:
+            payload = {
+                "status": "drift",
+                "lock_file": str(lock_path),
+                "diffs": diffs,
+            }
+            if args.json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"[FAIL] {lock_path.name} is out of date:")
+                for item in diffs:
+                    print(f"  - {item}")
+            return 2
+
+        payload = {
+            "status": "in_sync",
+            "lock_file": str(lock_path),
+            "models_count": len(computed["models"]),
+            "diffs": [],
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(
+                f"[OK] {lock_path.name} is in sync ({len(computed['models'])} model(s))."
+            )
+        return 0
+
+    _atomic_write_text(lock_path, json.dumps(computed, indent=2) + "\n")
+    payload = {
+        "status": "written",
+        "lock_file": str(lock_path),
+        "models_count": len(computed["models"]),
+        "lock": computed,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(
+            f"Wrote {lock_path} ({len(computed['models'])} model(s), "
+            f"{len(computed['helper_modules'])} helper module(s))."
+        )
+    return 0
+
+
+def _validate_lock_schema(
+    locked: Any, lock_path: Path
+) -> Tuple[Optional[Dict[str, Dict[str, Any]]], Optional[str]]:
+    """Validate tla.lock.json schema strictly; return (validated_models, error_message)."""
+    if not isinstance(locked, dict):
+        return None, f"{lock_path} must contain a JSON object."
+
+    schema_ver = locked.get("schema_version")
+    if isinstance(schema_ver, bool) or schema_ver != 1:
+        return None, f"{lock_path}: 'schema_version' must be integer 1."
+
+    if "helper_modules" in locked:
+        helpers = locked["helper_modules"]
+        if not isinstance(helpers, list) or not all(
+            isinstance(item, str) and item.strip() for item in helpers
+        ):
+            return (
+                None,
+                f"{lock_path}: 'helper_modules' must be a list of non-empty strings.",
+            )
+
+    raw_models = locked.get("models")
+    if not isinstance(raw_models, dict) or not raw_models:
+        return (
+            None,
+            f"{lock_path}: 'models' must be a non-empty JSON object.",
+        )
+
+    validated: Dict[str, Dict[str, Any]] = {}
+    for spec_rel, entry in raw_models.items():
+        if not isinstance(spec_rel, str) or not spec_rel.strip():
+            return None, f"{lock_path}: model keys must be non-empty strings."
+        if not isinstance(entry, dict):
+            return (
+                None,
+                f"{lock_path}: lock entry for {spec_rel!r} must be a JSON object.",
+            )
+        cfg = entry.get("cfg")
+        if not isinstance(cfg, str) or not cfg.strip():
+            return (
+                None,
+                f"{lock_path}: lock entry for {spec_rel!r} must have a non-empty string 'cfg'.",
+            )
+        invariants = entry.get("invariants")
+        if not isinstance(invariants, list) or not all(
+            isinstance(inv, str) and inv.strip() for inv in invariants
+        ):
+            return (
+                None,
+                f"{lock_path}: lock entry for {spec_rel!r} must have a string list 'invariants'.",
+            )
+        actions = entry.get("actions")
+        if not isinstance(actions, list) or not all(
+            isinstance(act, str) and act.strip() for act in actions
+        ):
+            return (
+                None,
+                f"{lock_path}: lock entry for {spec_rel!r} must have a string list 'actions'.",
+            )
+        validated[spec_rel] = {
+            "cfg": cfg,
+            "invariants": list(invariants),
+            "actions": list(actions),
+        }
+    return validated, None
+
+
+def reconcile_lock(
+    repo: Path,
+    lock_path: Path,
+    tlc_result: Dict[str, Any],
+    require_lock: bool,
+) -> Tuple[Dict[str, Any], int]:
+    """Reconcile live discovered models, .cfg invariants, and TLC actions against tla.lock.json."""
+    if not lock_path.is_file():
+        if require_lock:
+            return (
+                {
+                    "status": "missing",
+                    "lock_file": str(lock_path),
+                    "findings": [
+                        f"{lock_path.name} is required but missing. "
+                        "Run 'python3 -I tools/tla/kit.py lock' and commit tla.lock.json "
+                        "(or pass --allow-missing-lock for pre-lock ad-hoc checks)."
+                    ],
+                },
+                2,
+            )
+        return (
+            {
+                "status": "skipped",
+                "lock_file": str(lock_path),
+                "findings": [],
+            },
+            0,
+        )
+
+    try:
+        locked = json.loads(lock_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return (
+            {
+                "status": "error",
+                "lock_file": str(lock_path),
+                "error": f"Failed to parse {lock_path}: {exc}",
+                "findings": [],
+            },
+            1,
+        )
+    locked_models, schema_err = _validate_lock_schema(locked, lock_path)
+    if schema_err is not None or locked_models is None:
+        return (
+            {
+                "status": "error",
+                "lock_file": str(lock_path),
+                "error": schema_err or f"Malformed lockfile: {lock_path}",
+                "findings": [],
+            },
+            1,
+        )
+
+    live_by_spec: Dict[str, Dict[str, Any]] = {
+        str(m["spec_rel"]): m
+        for m in (tlc_result.get("models") or [])
+        if m.get("spec_rel")
+    }
+
+    deleted_models = sorted(set(locked_models.keys()) - set(live_by_spec.keys()))
+    unregistered_models = sorted(set(live_by_spec.keys()) - set(locked_models.keys()))
+    cfg_mismatches: List[Dict[str, str]] = []
+    missing_actions: Dict[str, List[str]] = {}
+    missing_invariants: Dict[str, List[str]] = {}
+    findings: List[str] = []
+
+    for spec_rel in deleted_models:
+        findings.append(f"locked model was deleted or missing: {spec_rel}")
+    for spec_rel in unregistered_models:
+        findings.append(f"model pair is unregistered in tla.lock.json: {spec_rel}")
+
+    for spec_rel in sorted(set(locked_models.keys()) & set(live_by_spec.keys())):
+        lock_entry = locked_models[spec_rel]
+        live_model = live_by_spec[spec_rel]
+        locked_cfg = str(lock_entry["cfg"])
+        live_cfg = str(live_model.get("cfg_rel") or "")
+        if locked_cfg != live_cfg:
+            cfg_mismatches.append(
+                {"spec": spec_rel, "locked_cfg": locked_cfg, "live_cfg": live_cfg}
+            )
+            findings.append(
+                f"{spec_rel}: cfg changed (locked={locked_cfg!r}, live={live_cfg!r})"
+            )
+
+        locked_invs: List[str] = list(lock_entry["invariants"])
+        if live_cfg and (repo / live_cfg).is_file():
+            live_invs = set(parse_cfg_invariants(repo / live_cfg))
+            dropped_invs = sorted(inv for inv in locked_invs if inv not in live_invs)
+            if dropped_invs:
+                missing_invariants[spec_rel] = dropped_invs
+                findings.append(
+                    f"{spec_rel}: locked invariant(s) removed from {live_cfg}: "
+                    + ", ".join(dropped_invs)
+                )
+
+        locked_acts: List[str] = list(lock_entry["actions"])
+        if "actions" in live_model:
+            live_rows = live_model.get("actions") or []
+            live_qualified = {f"{r['module']}.{r['name']}" for r in live_rows}
+            live_bare = {str(r["name"]) for r in live_rows}
+            dropped_acts: List[str] = []
+            for act_str in locked_acts:
+                if "." in act_str:
+                    if act_str not in live_qualified:
+                        dropped_acts.append(act_str)
+                else:
+                    if act_str not in live_bare:
+                        dropped_acts.append(act_str)
+            dropped_acts.sort()
+            if dropped_acts:
+                missing_actions[spec_rel] = dropped_acts
+                findings.append(
+                    f"{spec_rel}: locked action(s) missing from TLC coverage: "
+                    + ", ".join(dropped_acts)
+                )
+
+    status = "drift" if findings else "pass"
+    report: Dict[str, Any] = {
+        "status": status,
+        "lock_file": str(lock_path),
+        "deleted_models": deleted_models,
+        "unregistered_models": unregistered_models,
+        "cfg_mismatches": cfg_mismatches,
+        "missing_actions": missing_actions,
+        "missing_invariants": missing_invariants,
+        "findings": findings,
+    }
+    return report, (2 if findings else 0)
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    repo = args.repo.resolve()
+    lock_path = repo / "tla.lock.json"
+    excludes = args.exclude or []
+    out_format = "json" if args.json else args.format
+
+    helper_modules: List[str] = []
+    if lock_path.is_file():
+        try:
+            helper_modules = sorted(
+                run_tlc.load_helper_modules(repo, lock_file=lock_path)
+            )
+        except RuntimeError:
+            helper_modules = []
+
+    drift_payload: Optional[Dict[str, Any]] = None
+    drift_code = 0
+    if not args.skip_drift:
+        drift_payload, drift_code = check_spec_drift.run_drift_check(
+            repo=repo,
+            strict=True,
+            pr_base=args.pr_base,
+            excludes=excludes,
+            helper_modules=helper_modules,
+        )
+
+    tlc_payload = run_tlc.run_all_models(
+        repo=repo,
+        excludes=excludes,
+        lock_file=lock_path if lock_path.is_file() else None,
+        strict=True,
+        tla_version=args.tla_version,
+        fetch_jar=args.fetch_jar,
+        allow_unpinned_jar=args.allow_unpinned_jar,
+    )
+    tlc_code = run_tlc.exit_code_for(tlc_payload)
+
+    if tlc_code == 1:
+        lock_payload: Dict[str, Any] = {
+            "status": "skipped",
+            "lock_file": str(lock_path),
+            "findings": [],
+        }
+        lock_code = 0
+    else:
+        require_lock = not getattr(args, "allow_missing_lock", False)
+        lock_payload, lock_code = reconcile_lock(
+            repo=repo,
+            lock_path=lock_path,
+            tlc_result=tlc_payload,
+            require_lock=require_lock,
+        )
+
+    codes = [drift_code, tlc_code, lock_code]
+    if 1 in codes:
+        overall_code = 1
+        overall_status = "error"
+    elif 2 in codes:
+        overall_code = 2
+        overall_status = "failed"
+    else:
+        overall_code = 0
+        overall_status = "pass"
+
+    combined = {
+        "status": overall_status,
+        "repo": str(repo),
+        "drift": drift_payload if not args.skip_drift else {"status": "skipped"},
+        "tlc": tlc_payload,
+        "lock": lock_payload,
+    }
+
+    if out_format == "json":
+        print(json.dumps(combined, indent=2))
+    else:
+        print(f"verify: {overall_status.upper()} ({repo.name})")
+        if not args.skip_drift and drift_payload is not None:
+            print("--- Drift check ---")
+            print(check_spec_drift.format_text(drift_payload))
+        else:
+            print("--- Drift check --- (skipped)")
+        print("--- TLC models ---")
+        print(run_tlc.format_text(tlc_payload))
+        print("--- Lockfile ---")
+        print(f"status: {lock_payload['status']} ({lock_path.name})")
+        for item in lock_payload.get("findings") or []:
+            print(f"  - {item}")
+        if lock_payload.get("error"):
+            print(f"  error: {lock_payload['error']}")
+    return overall_code
+
+
+def cmd_verify_vendor(args: argparse.Namespace) -> int:
+    repo = args.repo.resolve()
+    manifest_path = repo / "tools" / "tla" / ".vendor-manifest.json"
+    checks_performed = 0
+    mismatches: List[Dict[str, str]] = []
+    verified: List[str] = []
+
+    if manifest_path.is_file():
+        checks_performed += 1
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            msg = f"Failed to parse {manifest_path}: {exc}"
+            if args.json:
+                print(json.dumps({"status": "error", "error": msg}, indent=2))
+            else:
+                print(f"error: {msg}", file=sys.stderr)
+            return 1
+        files_map = manifest.get("files") if isinstance(manifest, dict) else None
+        if not isinstance(files_map, dict) or not files_map:
+            msg = f"{manifest_path} must define a non-empty 'files' mapping."
+            if args.json:
+                print(json.dumps({"status": "error", "error": msg}, indent=2))
+            else:
+                print(f"error: {msg}", file=sys.stderr)
+            return 1
+        for fname, expected_sha in sorted(files_map.items()):
+            target = repo / "tools" / "tla" / str(fname)
+            if not target.is_file():
+                mismatches.append(
+                    {
+                        "kind": "manifest",
+                        "path": f"tools/tla/{fname}",
+                        "reason": "missing vendored file",
+                    }
+                )
+                continue
+            actual_sha = run_tlc.sha256_file(target)
+            if not isinstance(expected_sha, str) or not hmac.compare_digest(
+                actual_sha, expected_sha.strip().lower()
+            ):
+                mismatches.append(
+                    {
+                        "kind": "manifest",
+                        "path": f"tools/tla/{fname}",
+                        "reason": (
+                            f"sha256 mismatch (manifest={expected_sha}, "
+                            f"actual={actual_sha})"
+                        ),
+                    }
+                )
+            else:
+                verified.append(f"tools/tla/{fname}")
+
+    # Kit-repo self-consistency checks when skills/ or templates/workflows/tla.yml exist.
+    if (repo / "skills").is_dir() and (repo / "tools" / "tla").is_dir():
+        checks_performed += 1
+        for src_rel, dst_rel in SKILL_SYNC_PAIRS:
+            src_path = repo / src_rel
+            dst_path = repo / dst_rel
+            if not src_path.is_file():
+                mismatches.append(
+                    {
+                        "kind": "skill_sync",
+                        "path": src_rel,
+                        "reason": "canonical source file missing",
+                    }
+                )
+                continue
+            if not dst_path.is_file():
+                mismatches.append(
+                    {
+                        "kind": "skill_sync",
+                        "path": dst_rel,
+                        "reason": f"vendored copy missing (canonical: {src_rel})",
+                    }
+                )
+                continue
+            if src_path.read_bytes() != dst_path.read_bytes():
+                mismatches.append(
+                    {
+                        "kind": "skill_sync",
+                        "path": dst_rel,
+                        "reason": f"differs from canonical {src_rel}",
+                    }
+                )
+            else:
+                verified.append(dst_rel)
+
+    template_wf = repo / "templates" / "workflows" / "tla.yml"
+    live_wf = repo / ".github" / "workflows" / "tla.yml"
+    if template_wf.is_file():
+        checks_performed += 1
+        if not live_wf.is_file():
+            mismatches.append(
+                {
+                    "kind": "workflow_sync",
+                    "path": ".github/workflows/tla.yml",
+                    "reason": "missing workflow copy matching templates/workflows/tla.yml",
+                }
+            )
+        elif template_wf.read_bytes() != live_wf.read_bytes():
+            mismatches.append(
+                {
+                    "kind": "workflow_sync",
+                    "path": ".github/workflows/tla.yml",
+                    "reason": "differs from templates/workflows/tla.yml",
+                }
+            )
+        else:
+            verified.append(".github/workflows/tla.yml")
+
+    if checks_performed == 0:
+        msg = f"No .vendor-manifest.json or kit vendored paths found in {repo}."
+        if args.json:
+            print(json.dumps({"status": "error", "error": msg}, indent=2))
+        else:
+            print(f"error: {msg}", file=sys.stderr)
+        return 1
+
+    ok = len(mismatches) == 0
+    payload = {
+        "status": "pass" if ok else "drift",
+        "repo": str(repo),
+        "verified": verified,
+        "mismatches": mismatches,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(
+            f"verify-vendor: {'PASS' if ok else 'FAIL'} "
+            f"(verified={len(verified)}, mismatches={len(mismatches)})"
+        )
+        for item in mismatches:
+            print(f"  [{item['kind']}] {item['path']}: {item['reason']}")
+    return 0 if ok else 2
+
+
+def cmd_sync_skills(args: argparse.Namespace) -> int:
+    repo = args.repo.resolve()
+    missing = [
+        src_rel for src_rel, _ in SKILL_SYNC_PAIRS if not (repo / src_rel).is_file()
+    ]
+    if missing:
+        msg = "Missing canonical source file(s): " + ", ".join(sorted(set(missing)))
+        if args.json:
+            print(json.dumps({"status": "error", "error": msg}, indent=2))
+        else:
+            print(f"error: {msg}", file=sys.stderr)
+        return 1
+
+    synced: List[Dict[str, str]] = []
+    for src_rel, dst_rel in SKILL_SYNC_PAIRS:
+        src_path = repo / src_rel
+        dst_path = repo / dst_rel
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        if dst_path.is_symlink():
+            dst_path.unlink()
+        shutil.copy2(src_path, dst_path)
+        synced.append(
+            {
+                "src": src_rel,
+                "dst": dst_rel,
+                "sha256": run_tlc.sha256_file(dst_path),
+            }
+        )
+
+    payload = {"status": "ok", "repo": str(repo), "synced": synced}
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"Synced {len(synced)} skill script file(s) in {repo}:")
+        for item in synced:
+            print(f"  {item['src']} -> {item['dst']}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = KitArgumentParser(
+        prog="tla-kit",
+        description="Zero-dependency CLI for TLA+ formal verification, drift checks, and statecharts.",
+    )
+    sub = parser.add_subparsers(
+        dest="command",
+        required=True,
+        parser_class=KitArgumentParser,
+    )
+
+    p_doc = sub.add_parser(
+        "doctor",
+        help="Check Python, git, Java, and SHA-256-verified tla2tools.jar.",
+    )
+    p_doc.add_argument(
+        "--fetch",
+        action="store_true",
+        help="Download and verify pinned tla2tools.jar if not cached.",
+    )
+    p_doc.add_argument("--tla-version", type=str, default=None, help="TLC version.")
+    p_doc.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_fetch = sub.add_parser(
+        "fetch-tlc",
+        help="Download and SHA-256-verify pinned tla2tools.jar into cache.",
+    )
+    p_fetch.add_argument("--tla-version", type=str, default=None, help="TLC version.")
+    p_fetch.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-download and replace existing cached jar.",
+    )
+    p_fetch.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_demo = sub.add_parser(
+        "demo",
+        help="Run bundled examples and mutation checks in isolated temp copies.",
+    )
+    p_demo.add_argument(
+        "--example",
+        choices=("atomic-file-lock", "service-reload-rollback", "all"),
+        default="all",
+        help="Example to run (default: all).",
+    )
+    p_demo.add_argument(
+        "--broken",
+        action="store_true",
+        help="Print counterexample traces and Mermaid diagrams for broken variants.",
+    )
+    p_demo.add_argument(
+        "--offline",
+        action="store_true",
+        help="Do not download tla2tools.jar; use cached/local jar only.",
+    )
+    p_demo.add_argument(
+        "--keep-temp",
+        action="store_true",
+        help="Preserve temporary demo directories for inspection.",
+    )
+    p_demo.add_argument("--tla-version", type=str, default=None, help="TLC version.")
+    p_demo.add_argument(
+        "--allow-unpinned-jar",
+        action="store_true",
+        help="Skip lockfile SHA-256 verification for tla2tools.jar.",
+    )
+    p_demo.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_init = sub.add_parser(
+        "init",
+        help="Vendor tools/tla/, CI workflow, skills, and AGENTS.md block into a target repo.",
+    )
+    p_init.add_argument("target_repo", type=Path, help="Target repository directory.")
+    p_init.add_argument(
+        "--host",
+        choices=("default", "claude", "codex", "antigravity", "cursor", "all"),
+        default="default",
+        help="Agent skill destination layout (default: .agents/skills + .claude/skills).",
+    )
+    p_init.add_argument(
+        "--force", action="store_true", help="Overwrite existing files."
+    )
+    p_init.add_argument(
+        "--no-workflow",
+        action="store_true",
+        help="Skip copying .github/workflows/tla.yml.",
+    )
+    p_init.add_argument(
+        "--no-skills",
+        action="store_true",
+        help="Skip installing agent skills.",
+    )
+    p_init.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_skills = sub.add_parser(
+        "install-skills",
+        help="Install the 4 agent skills into project or user skill folders.",
+    )
+    scope_group = p_skills.add_mutually_exclusive_group()
+    scope_group.add_argument(
+        "--project",
+        type=Path,
+        default=None,
+        help="Install into this project directory (default: current directory).",
+    )
+    scope_group.add_argument(
+        "--user",
+        action="store_true",
+        help="Install into user-level home skill directories.",
+    )
+    p_skills.add_argument(
+        "--host",
+        choices=("default", "claude", "codex", "antigravity", "cursor", "all"),
+        default="default",
+        help="Agent skill destination layout (default: default).",
+    )
+    p_skills.add_argument(
+        "--symlink",
+        action="store_true",
+        help="Symlink skills instead of copying.",
+    )
+    p_skills.add_argument(
+        "--force", action="store_true", help="Overwrite existing skill paths."
+    )
+    p_skills.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_lock = sub.add_parser(
+        "lock",
+        help="Generate or verify canonical tla.lock.json for tracked models.",
+    )
+    p_lock.add_argument(
+        "--repo", type=Path, default=Path("."), help="Repository root (default: .)."
+    )
+    p_lock.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify existing tla.lock.json matches without writing (exits 2 on drift).",
+    )
+    p_lock.add_argument(
+        "--fetch-jar",
+        action="store_true",
+        help="Download and verify pinned tla2tools.jar if missing from cache.",
+    )
+    p_lock.add_argument("--tla-version", type=str, default=None, help="TLC version.")
+    p_lock.add_argument(
+        "--allow-unpinned-jar",
+        action="store_true",
+        help="Skip lockfile SHA-256 verification for tla2tools.jar.",
+    )
+    p_lock.add_argument(
+        "--exclude",
+        type=str,
+        action="append",
+        default=None,
+        help="Repo-relative glob pattern to exclude (repeatable).",
+    )
+    p_lock.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_verify = sub.add_parser(
+        "verify",
+        help="Run drift checks, strict TLC on all models, and lockfile reconciliation.",
+    )
+    p_verify.add_argument(
+        "--repo", type=Path, default=Path("."), help="Repository root (default: .)."
+    )
+    p_verify.add_argument(
+        "--pr-base",
+        type=str,
+        default=None,
+        help="PR base git ref or SHA for PR drift checking.",
+    )
+    p_verify.add_argument(
+        "--fetch-jar",
+        action="store_true",
+        help="Download and verify pinned tla2tools.jar if missing from cache.",
+    )
+    p_verify.add_argument("--tla-version", type=str, default=None, help="TLC version.")
+    p_verify.add_argument(
+        "--allow-unpinned-jar",
+        action="store_true",
+        help="Skip lockfile SHA-256 verification for tla2tools.jar.",
+    )
+    p_verify.add_argument(
+        "--skip-drift", action="store_true", help="Skip check_spec_drift stage."
+    )
+    p_verify.add_argument(
+        "--require-lock",
+        action="store_true",
+        help="Require tla.lock.json (default; retained for explicit CI invocations).",
+    )
+    p_verify.add_argument(
+        "--allow-missing-lock",
+        action="store_true",
+        help="Allow verify to proceed when tla.lock.json is absent.",
+    )
+    p_verify.add_argument(
+        "--exclude",
+        type=str,
+        action="append",
+        default=None,
+        help="Repo-relative glob pattern to exclude (repeatable).",
+    )
+    p_verify.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        help="Output format (default: text).",
+    )
+    p_verify.add_argument(
+        "--json", action="store_true", help="Alias for --format json."
+    )
+
+    sub.add_parser("check", help="Run run_tlc.py directly (forwards all arguments).")
+    sub.add_parser(
+        "drift", help="Run check_spec_drift.py directly (forwards all arguments)."
+    )
+    sub.add_parser(
+        "statechart", help="Run statechart.py directly (forwards all arguments)."
+    )
+
+    p_vv = sub.add_parser(
+        "verify-vendor",
+        help="Verify .vendor-manifest.json and/or kit vendored skill/workflow copies.",
+    )
+    p_vv.add_argument(
+        "--repo", type=Path, default=Path("."), help="Repository root (default: .)."
+    )
+    p_vv.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_sync = sub.add_parser(
+        "sync-skills",
+        help="Copy canonical tools/tla/ scripts into skills/*/scripts/.",
+    )
+    p_sync.add_argument(
+        "--repo", type=Path, default=Path("."), help="Repository root (default: .)."
+    )
+    p_sync.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
+
+    # Delegate pass-through subcommands directly so flags like --help, --all,
+    # and --strict are handled natively by each underlying script.
+    if raw_argv:
+        cmd_name = raw_argv[0]
+        rest = raw_argv[1:]
+        if cmd_name == "check":
+            return run_tlc.main(rest)
+        if cmd_name == "drift":
+            return check_spec_drift.main(rest)
+        if cmd_name == "statechart":
+            return statechart.main(rest)
+
+    parser = build_parser()
+    args = parser.parse_args(raw_argv)
+
+    if args.command == "doctor":
+        return cmd_doctor(args)
+    if args.command == "fetch-tlc":
+        return cmd_fetch_tlc(args)
+    if args.command == "demo":
+        return cmd_demo(args)
+    if args.command == "init":
+        return cmd_init(args)
+    if args.command == "install-skills":
+        return cmd_install_skills(args)
+    if args.command == "lock":
+        return cmd_lock(args)
+    if args.command == "verify":
+        return cmd_verify(args)
+    if args.command == "verify-vendor":
+        return cmd_verify_vendor(args)
+    if args.command == "sync-skills":
+        return cmd_sync_skills(args)
+
+    parser.error(f"Unknown command: {args.command}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

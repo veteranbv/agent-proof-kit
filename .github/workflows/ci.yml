@@ -1,0 +1,314 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python-version: '3.9'
+          - os: ubuntu-24.04
+            python-version: '3.12'
+          - os: macos-15
+            python-version: '3.12'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Fetch pinned TLC jar
+        run: python3 -I tools/tla/kit.py fetch-tlc
+
+      - name: Run kit unit tests
+        run: python3 -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Run Python example tests
+        run: python3 -m unittest discover -s examples/atomic-file-lock -p "test_*.py" -v
+
+      - name: Run Node example tests
+        run: node --test examples/service-reload-rollback/reloader.test.mjs
+
+      - name: Run demos
+        run: python3 -I tools/tla/kit.py demo --example all
+
+  tlc-compat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        tla_version:
+          - '1.8.0'
+          - '1.7.4'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Fetch and verify with TLC version
+        env:
+          TLA_VERSION: ${{ matrix.tla_version }}
+        run: |
+          python3 -I tools/tla/kit.py fetch-tlc --tla-version "${TLA_VERSION}"
+          python3 -I tools/tla/kit.py verify --tla-version "${TLA_VERSION}" --format text
+
+  adopt-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Test standalone adoption in scratch Python and Node repos
+        run: |
+          set -euo pipefail
+
+          SCRATCH_ROOT="$(mktemp -d)"
+          KIT_SRC="${SCRATCH_ROOT}/kit-src"
+          PY_REPO="${SCRATCH_ROOT}/py-repo"
+          NODE_REPO="${SCRATCH_ROOT}/node-repo"
+          mkdir -p "${KIT_SRC}" "${PY_REPO}" "${NODE_REPO}"
+
+          # Copy kit without .git into a scratch source directory.
+          tar --exclude=.git -cf - . | tar -xf - -C "${KIT_SRC}"
+
+          # Initialize two fresh target repositories.
+          for repo in "${PY_REPO}" "${NODE_REPO}"; do
+            git -C "${repo}" init -b main
+            git -C "${repo}" config user.name "CI Test"
+            git -C "${repo}" config user.email "ci-test@example.com"
+          done
+
+          # Seed Python repo with the atomic-file-lock example.
+          mkdir -p "${PY_REPO}/examples/atomic-file-lock"
+          cp "${KIT_SRC}/examples/atomic-file-lock/lock.py" \
+             "${KIT_SRC}/examples/atomic-file-lock/test_lock.py" \
+             "${KIT_SRC}/examples/atomic-file-lock/AtomicFileLock.tla" \
+             "${KIT_SRC}/examples/atomic-file-lock/AtomicFileLock.cfg" \
+             "${PY_REPO}/examples/atomic-file-lock/"
+
+          # Seed Node repo with the service-reload-rollback example.
+          mkdir -p "${NODE_REPO}/examples/service-reload-rollback"
+          cp "${KIT_SRC}/examples/service-reload-rollback/reloader.mjs" \
+             "${KIT_SRC}/examples/service-reload-rollback/reloader.test.mjs" \
+             "${KIT_SRC}/examples/service-reload-rollback/ServiceReloadRollback.tla" \
+             "${KIT_SRC}/examples/service-reload-rollback/ServiceReloadRollback.cfg" \
+             "${NODE_REPO}/examples/service-reload-rollback/"
+          cat > "${NODE_REPO}/package.json" <<'EOF'
+          {
+            "name": "adopt-e2e-node",
+            "private": true,
+            "type": "module",
+            "scripts": {
+              "verify:tla": "python3 -I tools/tla/kit.py verify --format text"
+            }
+          }
+          EOF
+
+          # Vendor the kit into both target repositories.
+          python3 -I "${KIT_SRC}/tools/tla/kit.py" init "${PY_REPO}"
+          python3 -I "${KIT_SRC}/tools/tla/kit.py" init "${NODE_REPO}"
+
+          # Delete the kit source copy to prove vendored repos are standalone.
+          rm -rf "${KIT_SRC}"
+
+          verify_repo_lifecycle() {
+            local repo="$1"
+            local covered_file="$2"
+            local spec_file="$3"
+            local code_comment="$4"
+            local spec_predicate="$5"
+
+            (
+              cd "${repo}"
+              git add -A
+              python3 -I tools/tla/kit.py lock --fetch-jar
+              git add tla.lock.json
+              git commit -m "Adopt tla-agent-kit"
+
+              # Baseline verification on main must pass.
+              python3 -I tools/tla/kit.py verify --format text
+
+              # Simulate a code-only PR touching covered source without spec edits.
+              git checkout -b feat/code-only
+              printf '\n%s\n' "${code_comment}" >> "${covered_file}"
+              git commit -am "Update covered code only"
+
+              set +e
+              python3 -I tools/tla/kit.py verify --format text --pr-base main
+              rc=$?
+              set -e
+              if [ "${rc}" -ne 2 ]; then
+                echo "Expected exit code 2 for code-only PR in ${repo}, got ${rc}" >&2
+                exit 1
+              fi
+
+              # Add a substantive TLA+ edit on the PR branch and squash-merge to main.
+              python3 - "${spec_file}" "${spec_predicate}" <<'PY'
+          import sys
+          from pathlib import Path
+
+          spec_path = Path(sys.argv[1])
+          predicate = sys.argv[2]
+          text = spec_path.read_text(encoding="utf-8")
+          updated = text.replace("\n====\n", f"\n{predicate}\n\n====\n", 1)
+          if updated == text:
+              raise SystemExit(f"Failed to inject predicate into {spec_path}")
+          spec_path.write_text(updated, encoding="utf-8")
+          PY
+              git commit -am "Sync TLA+ spec with covered code"
+              python3 -I tools/tla/kit.py verify --format text --pr-base main
+
+              git checkout main
+              git merge --squash feat/code-only
+              git commit -m "Squash merge PR"
+              python3 -I tools/tla/kit.py verify --format text
+            )
+          }
+
+          verify_repo_lifecycle \
+            "${PY_REPO}" \
+            "examples/atomic-file-lock/lock.py" \
+            "examples/atomic-file-lock/AtomicFileLock.tla" \
+            "# Code-only change for drift verification." \
+            "LockFree == ~lockHeld"
+
+          verify_repo_lifecycle \
+            "${NODE_REPO}" \
+            "examples/service-reload-rollback/reloader.mjs" \
+            "examples/service-reload-rollback/ServiceReloadRollback.tla" \
+            "// Code-only change for drift verification." \
+            'IsSteady == phase = "steady"'
+
+          (cd "${NODE_REPO}" && npm run verify:tla)
+
+  lint-and-security:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install linters and workflow scanners
+        run: |
+          python3 -m pip install --disable-pip-version-check \
+            ruff mypy zizmor actionlint-py
+
+      - name: Check workflow template byte identity
+        run: cmp -s templates/workflows/tla.yml .github/workflows/tla.yml
+
+      - name: Run ruff and mypy
+        run: |
+          ruff format --check tools examples tests bin/tla-kit
+          ruff check tools examples tests bin/tla-kit
+          mypy --strict tools/tla examples/atomic-file-lock bin/tla-kit
+
+      - name: Run actionlint and zizmor
+        run: |
+          actionlint .github/workflows/tla.yml .github/workflows/ci.yml templates/workflows/tla.yml
+          zizmor --offline .github/workflows/tla.yml .github/workflows/ci.yml templates/workflows/tla.yml
+
+      - name: Validate Mermaid diagrams
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          block_re = re.compile(r"```mermaid\n(.*?)```", re.DOTALL)
+          checked = 0
+          for md_path in sorted(Path(".").rglob("*.md")):
+              if ".git" in md_path.parts:
+                  continue
+              text = md_path.read_text(encoding="utf-8")
+              for match in block_re.finditer(text):
+                  body = match.group(1).strip()
+                  first_line = body.splitlines()[0].strip() if body else ""
+                  if not (
+                      first_line == "---"
+                      or first_line.startswith("stateDiagram-v2")
+                      or first_line.startswith("flowchart ")
+                      or first_line.startswith("graph ")
+                  ):
+                      raise SystemExit(
+                          f"Unsupported or empty Mermaid block in {md_path}: {first_line!r}"
+                      )
+                  checked += 1
+          if checked == 0:
+              raise SystemExit("Expected at least one Mermaid diagram in repository docs")
+          print(f"Validated {checked} Mermaid diagram block(s)")
+          PY

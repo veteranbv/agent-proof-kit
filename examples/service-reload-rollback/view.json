@@ -1,0 +1,26 @@
+{
+  "title": "Service reload and rollback lifecycle",
+  "vars": ["phase", "stopRequested"],
+  "state_labels": {
+    "phase=\"steady\", stopRequested=FALSE": "Steady",
+    "phase=\"steady\", stopRequested=TRUE": "Steady (stop requested)",
+    "phase=\"reloading\", stopRequested=FALSE": "Reloading",
+    "phase=\"reloading\", stopRequested=TRUE": "Reloading (stop requested)",
+    "phase=\"candidate_active\", stopRequested=FALSE": "Candidate active",
+    "phase=\"candidate_active\", stopRequested=TRUE": "Candidate active (stop requested)",
+    "phase=\"rolling_back\", stopRequested=FALSE": "Rolling back",
+    "phase=\"rolling_back\", stopRequested=TRUE": "Rolling back (stop requested)",
+    "phase=\"stopped\", stopRequested=TRUE": "Stopped"
+  },
+  "action_labels": {
+    "StartReload(\"v1\")": "start reload",
+    "StartReload(\"v2\")": "start reload",
+    "ActivateCandidate": "activate candidate",
+    "RequestStop": "request stop",
+    "ConfirmReload": "confirm reload",
+    "FailReload": "fail reload",
+    "Rollback": "rollback",
+    "FinishStop": "finish stop"
+  },
+  "hide_actions": ["Stopped"]
+}

@@ -1,0 +1,403 @@
+"""Tests for tools/tla/check_spec_drift.py."""
+
+from __future__ import annotations
+
+import importlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, Sequence
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TOOLS_DIR = REPO_ROOT / "tools" / "tla"
+DRIFT_SCRIPT = TOOLS_DIR / "check_spec_drift.py"
+
+
+def _load_drift() -> Any:
+    if str(TOOLS_DIR) not in sys.path:
+        sys.path.insert(0, str(TOOLS_DIR))
+    return importlib.import_module("check_spec_drift")
+
+
+check_spec_drift: Any = _load_drift()
+
+
+def _run_cli(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-I", str(DRIFT_SCRIPT), *args],
+        cwd=str(REPO_ROOT),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+def _git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+def _init_git_repo(repo: Path) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Test User")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "commit.gpgsign", "false")
+
+
+def _commit_all(repo: Path, message: str) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+class CheckSpecDriftTests(unittest.TestCase):
+    def test_argparse_error_exits_one(self) -> None:
+        for bad_args in ([], ["--unknown-flag"], ["--repo", ".", "--format", "xml"]):
+            with self.subTest(args=bad_args):
+                proc = _run_cli(bad_args)
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertIn("error:", proc.stderr)
+
+        with mock.patch("sys.stderr", new_callable=io.StringIO):
+            with self.assertRaises(SystemExit) as ctx:
+                check_spec_drift.main([])
+        self.assertEqual(ctx.exception.code, 1)
+
+    def test_zero_specs_under_strict_exits_two(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-zero-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            _commit_all(repo, "Initial commit")
+
+            proc_strict = _run_cli(["--repo", str(repo), "--strict"])
+            self.assertEqual(proc_strict.returncode, 2, proc_strict.stdout)
+            payload = json.loads(proc_strict.stdout)
+            self.assertEqual(payload["status"], "no_specs")
+            self.assertEqual(payload["total_specs"], 0)
+
+            proc_relaxed = _run_cli(["--repo", str(repo)])
+            self.assertEqual(proc_relaxed.returncode, 0, proc_relaxed.stdout)
+            payload_relaxed = json.loads(proc_relaxed.stdout)
+            self.assertEqual(payload_relaxed["status"], "no_specs")
+
+    def test_ambiguous_basename_anchor_fails_under_strict(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-ambig-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "a").mkdir()
+            (repo / "b").mkdir()
+            (repo / "specs").mkdir()
+            (repo / "a" / "index.ts").write_text(
+                "export const a = 1;\n", encoding="utf-8"
+            )
+            (repo / "b" / "index.ts").write_text(
+                "export const b = 2;\n", encoding="utf-8"
+            )
+            (repo / "specs" / "App.tla").write_text(
+                "---- MODULE App ----\n\\* @covers: a/index.ts\n\\* index.ts:1\n====\n",
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Add ambiguous basename anchor")
+
+            proc = _run_cli(["--repo", str(repo), "--strict"])
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["status"], "failed")
+            spec_row = payload["specs"][0]
+            self.assertEqual(spec_row["status"], "ambiguous_anchors")
+            self.assertEqual(len(spec_row["ambiguous_anchors"]), 1)
+            self.assertEqual(spec_row["ambiguous_anchors"][0]["ref"], "index.ts:1")
+            self.assertEqual(
+                spec_row["ambiguous_anchors"][0]["candidates"],
+                ["a/index.ts", "b/index.ts"],
+            )
+
+    def test_non_ancestor_sync_commit_fails_closed_exit_two(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-nonanc-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _commit_all(repo, "Base commit")
+
+            _git(repo, "checkout", "-b", "orphaned-feature")
+            (repo / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+            orphan_sha = _commit_all(repo, "Commit only on feature branch")
+
+            _git(repo, "checkout", "main")
+            (repo / "specs").mkdir()
+            (repo / "specs" / "App.tla").write_text(
+                "---- MODULE App ----\n"
+                f"\\* @sync-commit: {orphan_sha}\n"
+                "\\* @covers: src/app.py\n"
+                "\\* src/app.py:1\n"
+                "====\n",
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Add spec pinning non-ancestor SHA")
+
+            proc = _run_cli(["--repo", str(repo), "--strict"])
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["status"], "failed")
+            spec_row = payload["specs"][0]
+            self.assertEqual(spec_row["status"], "broken_anchors")
+            reason = spec_row["broken_anchors"][0]["reason"]
+            self.assertIn("not an ancestor of HEAD", reason)
+            self.assertIn("omit @sync-commit", reason)
+
+    def test_arbitrary_tracked_extensions_and_missing_file_anchor(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-ext-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            for rel, body in (
+                ("src/Main.kt", "fun main() {\n  println(1)\n}\n"),
+                ("infra/main.tf", 'resource "null_resource" "ok" {}\n'),
+                ("api/service.proto", 'syntax = "proto3";\nmessage Ping {}\n'),
+            ):
+                target = repo / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(body, encoding="utf-8")
+
+            spec = repo / "specs" / "MultiLang.tla"
+            spec.parent.mkdir(parents=True, exist_ok=True)
+            spec.write_text(
+                "---- MODULE MultiLang ----\n"
+                "\\* src/Main.kt:1\n"
+                "\\* infra/main.tf:1\n"
+                "\\* api/service.proto:1\n"
+                "====\n",
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Add multi-language tracked anchors")
+
+            proc_ok = _run_cli(["--repo", str(repo), "--strict"])
+            self.assertEqual(proc_ok.returncode, 0, proc_ok.stdout + proc_ok.stderr)
+            payload_ok = json.loads(proc_ok.stdout)
+            self.assertEqual(payload_ok["status"], "in_sync")
+            self.assertEqual(
+                payload_ok["specs"][0]["covered_files"],
+                ["api/service.proto", "infra/main.tf", "src/Main.kt"],
+            )
+            self.assertEqual(payload_ok["specs"][0]["anchor_count"], 3)
+
+            # Adding a broken anchor to a nonexistent Kotlin file must fail with exit 2.
+            spec.write_text(
+                spec.read_text(encoding="utf-8").replace(
+                    "====",
+                    "\\* src/Missing.kt:1\n====",
+                ),
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Add missing anchor")
+
+            proc_bad = _run_cli(["--repo", str(repo), "--strict"])
+            self.assertEqual(proc_bad.returncode, 2, proc_bad.stdout + proc_bad.stderr)
+            payload_bad = json.loads(proc_bad.stdout)
+            self.assertEqual(payload_bad["status"], "failed")
+            broken = payload_bad["specs"][0]["broken_anchors"]
+            self.assertEqual(len(broken), 1)
+            self.assertEqual(broken[0]["ref"], "src/Missing.kt:1")
+
+    def test_pr_mode_rejects_whitespace_only_spec_edit_and_accepts_substantive_edit(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-pr-ws-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "specs").mkdir()
+            code_file = repo / "src" / "worker.py"
+            spec_file = repo / "specs" / "Worker.tla"
+            code_file.write_text("STATE = 'idle'\n", encoding="utf-8")
+            spec_file.write_text(
+                "---- MODULE Worker ----\n"
+                "\\* @covers: src/worker.py\n"
+                "\\* src/worker.py:1\n"
+                "VARIABLE state\n"
+                "Init == state = 0\n"
+                "====\n",
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Initial worker and spec")
+
+            _git(repo, "checkout", "-b", "feat/ws-only")
+            code_file.write_text("STATE = 'running'\n", encoding="utf-8")
+            # Edit spec with only trailing spaces and blank lines.
+            spec_file.write_text(
+                "---- MODULE Worker ----   \n"
+                "\n"
+                "\\* @covers: src/worker.py\n"
+                "\\* src/worker.py:1\n"
+                "VARIABLE state   \n"
+                "\n"
+                "Init == state = 0\n"
+                "====\n\n",
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Code edit with whitespace-only spec diff")
+
+            proc_ws = _run_cli(["--repo", str(repo), "--strict", "--pr-base", "main"])
+            self.assertEqual(proc_ws.returncode, 2, proc_ws.stdout + proc_ws.stderr)
+            payload_ws = json.loads(proc_ws.stdout)
+            self.assertEqual(payload_ws["status"], "failed")
+            self.assertEqual(payload_ws["specs"][0]["status"], "stale")
+            self.assertFalse(payload_ws["specs"][0]["pr_spec_updated"])
+
+            # Now make a substantive edit to the spec on the PR branch.
+            spec_file.write_text(
+                spec_file.read_text(encoding="utf-8").replace(
+                    "Init == state = 0",
+                    "Init == state = 0\nRunning == state = 1",
+                ),
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Substantive spec update")
+
+            proc_ok = _run_cli(["--repo", str(repo), "--strict", "--pr-base", "main"])
+            self.assertEqual(proc_ok.returncode, 0, proc_ok.stdout + proc_ok.stderr)
+            payload_ok = json.loads(proc_ok.stdout)
+            self.assertEqual(payload_ok["status"], "in_sync")
+            self.assertTrue(payload_ok["specs"][0]["pr_spec_updated"])
+
+    def test_untracked_tla_file_is_ignored_by_git_ls_files_discovery(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-untracked-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "specs").mkdir()
+            (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+            (repo / "specs" / "Tracked.tla").write_text(
+                "---- MODULE Tracked ----\n"
+                "\\* @covers: src/app.py\n"
+                "\\* src/app.py:1\n"
+                "====\n",
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Commit tracked spec")
+
+            # Leave an untracked broken spec in the working tree.
+            (repo / "specs" / "UntrackedBroken.tla").write_text(
+                "---- MODULE UntrackedBroken ----\n\\* src/nonexistent.py:99\n====\n",
+                encoding="utf-8",
+            )
+
+            proc = _run_cli(["--repo", str(repo), "--strict"])
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["status"], "in_sync")
+            self.assertEqual(payload["total_specs"], 1)
+            self.assertEqual(payload["specs"][0]["spec"], "specs/Tracked.tla")
+
+    def test_full_squash_merge_lifecycle(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-squash-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+            _commit_all(repo, "Initial main commit")
+
+            # Feature branch adds covered code and in-repo spec (without @sync-commit).
+            _git(repo, "checkout", "-b", "feat/add-lock")
+            (repo / "src").mkdir()
+            (repo / "specs").mkdir()
+            code = repo / "src" / "lock.py"
+            spec = repo / "specs" / "Lock.tla"
+            code.write_text("def acquire():\n    return True\n", encoding="utf-8")
+            _commit_all(repo, "WIP code")
+
+            spec.write_text(
+                "---- MODULE Lock ----\n"
+                "\\* @covers: src/lock.py\n"
+                "\\* src/lock.py:1-2\n"
+                "VARIABLE held\n"
+                "Init == held = FALSE\n"
+                "====\n",
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Add Lock.tla spec")
+
+            # Squash-merge feature branch onto main.
+            _git(repo, "checkout", "main")
+            _git(repo, "merge", "--squash", "feat/add-lock")
+            _git(repo, "commit", "-m", "Squash merge lock implementation and spec")
+            _git(repo, "branch", "-D", "feat/add-lock")
+
+            proc_main = _run_cli(["--repo", str(repo), "--strict"])
+            self.assertEqual(
+                proc_main.returncode, 0, proc_main.stdout + proc_main.stderr
+            )
+            payload_main = json.loads(proc_main.stdout)
+            self.assertEqual(payload_main["status"], "in_sync")
+            self.assertEqual(
+                payload_main["specs"][0]["sync_commit_source"], "git_last_modified"
+            )
+
+            # Next PR edits covered code only -> --pr-base main must fail with exit 2.
+            _git(repo, "checkout", "-b", "feat/code-only")
+            code.write_text(
+                "def acquire():\n    return True\n\ndef release():\n    return None\n",
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Edit covered code without updating spec")
+
+            proc_pr_stale = _run_cli(
+                ["--repo", str(repo), "--strict", "--pr-base", "main"]
+            )
+            self.assertEqual(
+                proc_pr_stale.returncode, 2, proc_pr_stale.stdout + proc_pr_stale.stderr
+            )
+            payload_stale = json.loads(proc_pr_stale.stdout)
+            self.assertEqual(payload_stale["status"], "failed")
+            self.assertEqual(payload_stale["specs"][0]["status"], "stale")
+            self.assertEqual(
+                payload_stale["specs"][0]["diff_changed_files"], ["src/lock.py"]
+            )
+
+            # Updating the spec substantively makes the PR green and squash-merge green.
+            spec.write_text(
+                "---- MODULE Lock ----\n"
+                "\\* @covers: src/lock.py\n"
+                "\\* src/lock.py:1-5\n"
+                "VARIABLE held\n"
+                "Init == held = FALSE\n"
+                "Release == held' = FALSE\n"
+                "====\n",
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Sync spec with release()")
+
+            proc_pr_ok = _run_cli(
+                ["--repo", str(repo), "--strict", "--pr-base", "main"]
+            )
+            self.assertEqual(
+                proc_pr_ok.returncode, 0, proc_pr_ok.stdout + proc_pr_ok.stderr
+            )
+
+            _git(repo, "checkout", "main")
+            _git(repo, "merge", "--squash", "feat/code-only")
+            _git(repo, "commit", "-m", "Squash merge release support")
+            proc_after = _run_cli(["--repo", str(repo), "--strict"])
+            self.assertEqual(
+                proc_after.returncode, 0, proc_after.stdout + proc_after.stderr
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

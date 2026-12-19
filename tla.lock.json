@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "helper_modules": [],
+  "models": {
+    "examples/atomic-file-lock/AtomicFileLock.tla": {
+      "cfg": "examples/atomic-file-lock/AtomicFileLock.cfg",
+      "invariants": [
+        "LockConsistency",
+        "MutualExclusion",
+        "TypeOK"
+      ],
+      "actions": [
+        "AtomicFileLock.AcquireBusy",
+        "AtomicFileLock.AcquireSuccess",
+        "AtomicFileLock.AllDone",
+        "AtomicFileLock.Init",
+        "AtomicFileLock.Release"
+      ]
+    },
+    "examples/service-reload-rollback/ServiceReloadRollback.tla": {
+      "cfg": "examples/service-reload-rollback/ServiceReloadRollback.cfg",
+      "invariants": [
+        "ActiveConfigNeverNone",
+        "KnownGoodRollbackPreserved",
+        "TypeOK"
+      ],
+      "actions": [
+        "ServiceReloadRollback.ActivateCandidate",
+        "ServiceReloadRollback.ConfirmReload",
+        "ServiceReloadRollback.FailReload",
+        "ServiceReloadRollback.FinishStop",
+        "ServiceReloadRollback.Init",
+        "ServiceReloadRollback.RequestStop",
+        "ServiceReloadRollback.Rollback",
+        "ServiceReloadRollback.StartReload",
+        "ServiceReloadRollback.Stopped"
+      ]
+    }
+  }
+}

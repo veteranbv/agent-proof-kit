@@ -1,0 +1,49 @@
+{
+  "example": "atomic-file-lock",
+  "spec": "AtomicFileLock.tla",
+  "cfg": "AtomicFileLock.cfg",
+  "view": "view.json",
+  "test_cmd": [
+    "python3",
+    "-m",
+    "unittest",
+    "discover",
+    "-s",
+    ".",
+    "-p",
+    "test_*.py",
+    "-v"
+  ],
+  "mutations": [
+    {
+      "id": "split-acquisition",
+      "description": "Split atomic exclusive creation into separate existence check and file write",
+      "expected_status": "violation",
+      "expected_invariant": "MutualExclusion",
+      "spec_edits": [
+        {
+          "file": "AtomicFileLock.tla",
+          "find": "TypeOK ==\n    /\\ pc \\in [Workers -> {\"idle\", \"inside\", \"done\"}]\n    /\\ lockHeld \\in BOOLEAN",
+          "replace": "TypeOK ==\n    /\\ pc \\in [Workers -> {\"idle\", \"checked\", \"inside\", \"done\"}]\n    /\\ lockHeld \\in BOOLEAN"
+        },
+        {
+          "file": "AtomicFileLock.tla",
+          "find": "\\* examples/atomic-file-lock/lock.py:38-53: atomic O_CREAT | O_EXCL creation succeeds\nAcquireSuccess(w) ==\n    /\\ pc[w] = \"idle\"\n    /\\ ~lockHeld\n    /\\ lockHeld' = TRUE\n    /\\ pc' = [pc EXCEPT ![w] = \"inside\"]",
+          "replace": "\\* Buggy non-atomic check step: worker observes no lock file\nCheckFree(w) ==\n    /\\ pc[w] = \"idle\"\n    /\\ ~lockHeld\n    /\\ pc' = [pc EXCEPT ![w] = \"checked\"]\n    /\\ UNCHANGED lockHeld\n\n\\* Buggy non-atomic create step: worker overwrites lock file without rechecking\nCreateLock(w) ==\n    /\\ pc[w] = \"checked\"\n    /\\ lockHeld' = TRUE\n    /\\ pc' = [pc EXCEPT ![w] = \"inside\"]"
+        },
+        {
+          "file": "AtomicFileLock.tla",
+          "find": "    \\/ \\E w \\in Workers : AcquireSuccess(w)",
+          "replace": "    \\/ \\E w \\in Workers : CheckFree(w)\n    \\/ \\E w \\in Workers : CreateLock(w)"
+        }
+      ],
+      "code_edits": [
+        {
+          "file": "lock.py",
+          "find": "        if self._on_before_create is not None:\n            self._on_before_create(worker_id)\n        try:\n            fd = os.open(\n                self.path,\n                os.O_CREAT | os.O_EXCL | os.O_WRONLY,\n                0o600,\n            )\n        except FileExistsError:\n            return False\n        except OSError as exc:\n            if exc.errno == errno.EEXIST:\n                return False\n            raise\n        try:\n            os.write(fd, f\"{worker_id}\\n\".encode(\"utf-8\"))\n        finally:\n            os.close(fd)\n        return True",
+          "replace": "        if self.path.exists():\n            return False\n        if self._on_before_create is not None:\n            self._on_before_create(worker_id)\n        self.path.write_text(f\"{worker_id}\\n\", encoding=\"utf-8\")\n        return True"
+        }
+      ]
+    }
+  ]
+}

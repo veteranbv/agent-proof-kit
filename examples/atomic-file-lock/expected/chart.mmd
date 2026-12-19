@@ -1,0 +1,15 @@
+---
+title: "Atomic file lock lifecycle"
+---
+stateDiagram-v2
+    S1 : All done (lock free)
+    S2 : Both idle (lock free)
+    S3 : One done, one idle (lock free)
+    S4 : One inside, one done (lock held)
+    S5 : One inside, one idle (lock held)
+    [*] --> S2
+    S2 --> S5 : acquire lock
+    S3 --> S4 : acquire lock
+    S4 --> S1 : release lock
+    S5 --> S3 : release lock
+    S5 --> S4 : observe busy

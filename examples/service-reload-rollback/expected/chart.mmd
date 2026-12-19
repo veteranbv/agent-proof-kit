@@ -1,0 +1,28 @@
+---
+title: "Service reload and rollback lifecycle"
+---
+stateDiagram-v2
+    S1 : Candidate active (stop requested)
+    S2 : Candidate active
+    S3 : Reloading (stop requested)
+    S4 : Reloading
+    S5 : Rolling back (stop requested)
+    S6 : Rolling back
+    S7 : Steady (stop requested)
+    S8 : Steady
+    S9 : Stopped
+    [*] --> S8
+    S1 --> S5 : fail reload
+    S1 --> S7 : confirm reload
+    S2 --> S1 : request stop
+    S2 --> S6 : fail reload
+    S2 --> S8 : confirm reload
+    S3 --> S1 : activate candidate
+    S4 --> S2 : activate candidate
+    S4 --> S3 : request stop
+    S5 --> S7 : rollback
+    S6 --> S5 : request stop
+    S6 --> S8 : rollback
+    S7 --> S9 : finish stop
+    S8 --> S4 : start reload
+    S8 --> S7 : request stop
