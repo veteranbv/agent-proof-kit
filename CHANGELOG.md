@@ -1,10 +1,31 @@
 # Changelog
 
-All notable changes to `tla-agent-kit` are documented in this file.
+All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are documented in this file.
+
+## [0.2.0]
+
+Broadened from a TLA+-only starter kit into `agent-proof-kit`, a modular four-layer deterministic verification harness for coding agents.
+
+### Added
+
+- Primary CLI wrapper `bin/proof-kit` alongside the backwards-compatible `bin/tla-kit` alias.
+- Modular `--with <layers>` flag on `init` and `install-skills` supporting `all` or any comma-separated subset of `tla,pbt,verify,guardrails`.
+- Five new self-contained skills under `skills/`:
+  - `property-based-testing` (Layer 2: deterministic CI PBT and fuzzing across Python Hypothesis, JS/TS fast-check, and Go `testing.F`, regression pinning, and mutant-kill proof)
+  - `create-verification-skill` and `maintain-verification-skill` (Layer 3: empirical user-POV feature maps and isolated runtime proof)
+  - `correct` and `blast-radius` (Layer 4: class-based mechanical guardrails and real-code blast-radius proof)
+- Zero-dependency Layer 2 demo `examples/redactor-pbt/` demonstrating span-merging secret redaction, five invariants (including order invariance and differential bitmap oracle), deterministic shrinking, and `proof-kit demo --example redactor-pbt --broken` mutant-kill verification.
+- Starter templates under `templates/` for Python Hypothesis, JS/TS fast-check, Go `testing.F`, hardened weekly rotating-seed CI (`templates/workflows/property-explore.yml`), empirical feature maps (`templates/verify/feature-map.template.md`), and rule-to-enforcement tables (`templates/guardrails/rule-enforcement-table.template.md`).
+
+### Changed
+
+- Renamed repository and managed `AGENTS.md` markers from `tla-agent-kit` to `agent-proof-kit` (`<!-- agent-proof-kit:begin -->`), with seamless automatic migration of existing `<!-- tla-agent-kit:begin -->` blocks during `init --force`.
+- Updated `demo --example all` to run both TLA+ examples (`atomic-file-lock`, `service-reload-rollback`) and the PBT example (`redactor-pbt`).
+- Updated `README.md`, `AGENTS.md`, `THIRD_PARTY_NOTICES.md`, `SECURITY.md`, and `docs/` for the four-layer architecture.
 
 ## [0.1.0]
 
-Initial public release.
+Initial public release as `tla-agent-kit`.
 
 ### Added
 

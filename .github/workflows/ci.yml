@@ -60,6 +60,9 @@ jobs:
       - name: Run Python example tests
         run: python3 -m unittest discover -s examples/atomic-file-lock -p "test_*.py" -v
 
+      - name: Run PBT example tests
+        run: python3 -m unittest discover -s examples/redactor-pbt -p "test_*.py" -v
+
       - name: Run Node example tests
         run: node --test examples/service-reload-rollback/reloader.test.mjs
 
@@ -171,9 +174,21 @@ jobs:
           }
           EOF
 
-          # Vendor the kit into both target repositories.
+          # Vendor the kit into both target repositories plus a modular PBT+guardrails repo.
+          MODULAR_REPO="${SCRATCH_ROOT}/modular-repo"
+          mkdir -p "${MODULAR_REPO}"
           python3 -I "${KIT_SRC}/tools/tla/kit.py" init "${PY_REPO}"
-          python3 -I "${KIT_SRC}/tools/tla/kit.py" init "${NODE_REPO}"
+          python3 -I "${KIT_SRC}/tools/tla/kit.py" init "${NODE_REPO}" --with tla
+          python3 -I "${KIT_SRC}/tools/tla/kit.py" init "${MODULAR_REPO}" --with pbt,guardrails
+
+          test ! -d "${MODULAR_REPO}/tools/tla"
+          test ! -f "${MODULAR_REPO}/.github/workflows/tla.yml"
+          test -f "${MODULAR_REPO}/.agents/skills/property-based-testing/SKILL.md"
+          test -f "${MODULAR_REPO}/.agents/skills/correct/SKILL.md"
+          test -f "${MODULAR_REPO}/.agents/skills/blast-radius/SKILL.md"
+          test ! -d "${MODULAR_REPO}/.agents/skills/state-machine-audit"
+          test -f "${NODE_REPO}/.agents/skills/state-machine-audit/SKILL.md"
+          test ! -d "${NODE_REPO}/.agents/skills/property-based-testing"
 
           # Delete the kit source copy to prove vendored repos are standalone.
           rm -rf "${KIT_SRC}"
@@ -274,14 +289,15 @@ jobs:
 
       - name: Run ruff and mypy
         run: |
-          ruff format --check tools examples tests bin/tla-kit
-          ruff check tools examples tests bin/tla-kit
-          mypy --strict tools/tla examples/atomic-file-lock bin/tla-kit
+          ruff format --check tools examples tests bin/proof-kit bin/tla-kit
+          ruff check tools examples tests bin/proof-kit bin/tla-kit
+          mypy --strict tools/tla examples/atomic-file-lock examples/redactor-pbt bin/proof-kit
+          mypy --strict bin/tla-kit
 
       - name: Run actionlint and zizmor
         run: |
-          actionlint .github/workflows/tla.yml .github/workflows/ci.yml templates/workflows/tla.yml
-          zizmor --offline .github/workflows/tla.yml .github/workflows/ci.yml templates/workflows/tla.yml
+          actionlint .github/workflows/tla.yml .github/workflows/ci.yml templates/workflows/tla.yml templates/workflows/property-explore.yml
+          zizmor --offline .github/workflows/tla.yml .github/workflows/ci.yml templates/workflows/tla.yml templates/workflows/property-explore.yml
 
       - name: Validate Mermaid diagrams
         run: |

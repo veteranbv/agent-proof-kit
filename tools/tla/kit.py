@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Unified CLI and orchestration engine for tla-agent-kit.
+"""Unified CLI and orchestration engine for agent-proof-kit.
 
 Subcommands:
     doctor          Check Python, git, Java, and SHA-256-verified tla2tools.jar.
     fetch-tlc       Download and verify pinned tla2tools.jar into cache.
-    demo            Run bundled examples and mutation verification end to end.
-    init            Vendor tools/tla/, workflow, skills, and AGENTS.md block into a repo.
-    install-skills  Install the 4 agent skills into project or user skill folders.
+    demo            Run bundled TLA+ and PBT examples with mutation verification.
+    init            Vendor verification tools, CI workflow, skills, and AGENTS.md block.
+    install-skills  Install modular proof skills into project or user skill folders.
     lock            Generate or check canonical tla.lock.json for tracked models.
     verify          Run drift check, strict TLC on all models, and lock reconciliation.
     check           Delegate directly to run_tlc.py.
@@ -59,11 +59,36 @@ VENDOR_NOTICE_FILES: Tuple[str, ...] = (
     "THIRD_PARTY_NOTICES.md",
 )
 
+SKILL_LAYERS: Dict[str, Tuple[str, ...]] = {
+    "tla": (
+        "state-machine-audit",
+        "statechart",
+        "create-formal-verification-skill",
+        "maintain-formal-verification-skill",
+    ),
+    "pbt": ("property-based-testing",),
+    "verify": (
+        "create-verification-skill",
+        "maintain-verification-skill",
+    ),
+    "guardrails": (
+        "correct",
+        "blast-radius",
+    ),
+}
+
+ALL_LAYERS: Tuple[str, ...] = ("tla", "pbt", "verify", "guardrails")
+
 SKILL_NAMES: Tuple[str, ...] = (
     "state-machine-audit",
     "statechart",
     "create-formal-verification-skill",
     "maintain-formal-verification-skill",
+    "property-based-testing",
+    "create-verification-skill",
+    "maintain-verification-skill",
+    "correct",
+    "blast-radius",
 )
 
 SKILL_SYNC_PAIRS: Tuple[Tuple[str, str], ...] = (
@@ -87,30 +112,111 @@ SKILL_SYNC_PAIRS: Tuple[Tuple[str, str], ...] = (
 DEMO_EXAMPLES: Tuple[str, ...] = (
     "atomic-file-lock",
     "service-reload-rollback",
+    "redactor-pbt",
 )
 
-AGENTS_BEGIN_MARKER = "<!-- tla-agent-kit:begin -->"
-AGENTS_END_MARKER = "<!-- tla-agent-kit:end -->"
+AGENTS_BEGIN_MARKER = "<!-- agent-proof-kit:begin -->"
+AGENTS_END_MARKER = "<!-- agent-proof-kit:end -->"
+LEGACY_AGENTS_BEGIN_MARKER = "<!-- tla-agent-kit:begin -->"
+LEGACY_AGENTS_END_MARKER = "<!-- tla-agent-kit:end -->"
 
-AGENTS_GUIDANCE_BLOCK = """<!-- tla-agent-kit:begin -->
-## Formal Verification (tla-agent-kit)
 
-This repository uses vendored `tools/tla/` scripts for TLA+ verification,
-source-anchor drift checking, and lockfile enforcement.
+def _parse_layers(raw: str) -> Tuple[str, ...]:
+    tokens = [part.strip().lower() for part in raw.split(",") if part.strip()]
+    if not tokens:
+        raise ValueError(
+            "Empty --with selection; expected 'all' or comma-separated layers from "
+            + ", ".join(ALL_LAYERS)
+        )
+    if "all" in tokens:
+        if len(tokens) > 1:
+            raise ValueError(
+                "Do not combine 'all' with individual layer names in --with."
+            )
+        return ALL_LAYERS
+    unknown = [tok for tok in tokens if tok not in SKILL_LAYERS]
+    if unknown:
+        raise ValueError(
+            "Unknown layer(s) in --with: "
+            + ", ".join(unknown)
+            + ". Valid layers: all, "
+            + ", ".join(ALL_LAYERS)
+        )
+    selected = tuple(layer for layer in ALL_LAYERS if layer in tokens)
+    return selected
 
-- Run full verification before opening or merging changes to covered code:
-  `python3 -I tools/tla/kit.py verify --format text`
-- Update `tla.lock.json` after intentionally adding, renaming, or removing
-  models, `Next` actions, `INVARIANTS`, or `helper_modules`:
-  `python3 -I tools/tla/kit.py lock`
-- Compile a Mermaid statechart for a spec:
-  `python3 -I tools/tla/kit.py statechart path/to/Spec.tla --out /tmp/spec-chart`
-- Omit `@sync-commit:` in in-repo `.tla` specs and use repo-relative `file:line`
-  anchors (for example `\\* src/lock.py:42`) so squash-merges stay green.
-- Installed agent skills: `state-machine-audit`, `statechart`,
-  `create-formal-verification-skill`, and `maintain-formal-verification-skill`.
-<!-- tla-agent-kit:end -->
-"""
+
+def _skills_for_layers(layers: Sequence[str]) -> Tuple[str, ...]:
+    ordered: List[str] = []
+    for layer in ALL_LAYERS:
+        if layer in layers:
+            for name in SKILL_LAYERS[layer]:
+                if name not in ordered:
+                    ordered.append(name)
+    return tuple(ordered)
+
+
+def _render_agents_guidance_block(layers: Sequence[str]) -> str:
+    skills = _skills_for_layers(layers)
+    lines: List[str] = [
+        AGENTS_BEGIN_MARKER,
+        "## Verification Standards (agent-proof-kit)",
+        "",
+        "Route verification work by failure mode and prove every new check fails",
+        "on a real bug or 1-line mutant before merging:",
+        "",
+    ]
+    if "tla" in layers:
+        lines.extend(
+            [
+                "- **State, concurrency, locks, retries, or signal lifecycles (TLA+):**",
+                "  use `state-machine-audit` and `tools/tla/kit.py`.",
+                "  - Verify before opening or merging covered code:",
+                "    `python3 -I tools/tla/kit.py verify --format text`",
+                "  - Refresh `tla.lock.json` after intentional model/action/invariant edits:",
+                "    `python3 -I tools/tla/kit.py lock`",
+                "  - Compile a Mermaid statechart:",
+                "    `python3 -I tools/tla/kit.py statechart path/to/Spec.tla --out /tmp/spec-chart`",
+                "  - Omit `@sync-commit:` in in-repo `.tla` specs and use repo-relative",
+                "    `file:line` anchors (for example `\\* src/lock.py:42`) so squash-merges stay green.",
+            ]
+        )
+    if "pbt" in layers:
+        lines.extend(
+            [
+                "- **Parsers, serializers, redactors, validators, merge logic, or policy evaluators (PBT):**",
+                "  use `property-based-testing` (`Hypothesis`, `fast-check`, or Go `testing.F`),",
+                "  pin shrunk counterexamples permanently, and prove each property kills a 1-line mutant.",
+            ]
+        )
+    if "verify" in layers:
+        lines.extend(
+            [
+                "- **User-facing CLI, API, daemon, or UI behavior (Empirical):**",
+                "  use `create-verification-skill` / `maintain-verification-skill` to keep a",
+                "  project-local `.agents/skills/verify-<app>/` feature map with real-code proof artifacts.",
+            ]
+        )
+    if "guardrails" in layers:
+        lines.extend(
+            [
+                "- **Repeated mistakes (2+ occurrences) and risky diffs (Guardrails):**",
+                "  run `correct` to enforce at the highest layer (architecture -> types -> lint/CI -> test -> docs)",
+                "  and `blast-radius` to prove the core safety assumption by running real code.",
+            ]
+        )
+    lines.append(
+        "- Installed skills (`"
+        + ", ".join(layers)
+        + "`): "
+        + ", ".join(f"`{name}`" for name in skills)
+        + "."
+    )
+    lines.append(AGENTS_END_MARKER)
+    return "\n".join(lines) + "\n"
+
+
+AGENTS_GUIDANCE_BLOCK = _render_agents_guidance_block(ALL_LAYERS)
 
 _BLOCK_COMMENT_RE = re.compile(r"\(\*.*?\*\)", re.DOTALL)
 _INVARIANTS_HEADER_RE = re.compile(r"^\s*INVARIANTS?\b(.*)$")
@@ -246,7 +352,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     }
     if not backend_ok and not args.fetch:
         payload["hint"] = (
-            "Run 'tla-kit fetch-tlc' or 'tla-kit doctor --fetch' to download "
+            "Run 'proof-kit fetch-tlc' or 'proof-kit doctor --fetch' to download "
             "and verify the pinned tla2tools.jar."
         )
 
@@ -440,11 +546,24 @@ def _run_single_demo(
             1,
         )
 
+    kind = str(manifest.get("kind") or "tla").strip().lower()
+    if kind not in ("tla", "pbt"):
+        return (
+            {
+                "example": example_name,
+                "status": "error",
+                "error": f"{mutations_path} has unsupported 'kind': {kind!r}.",
+            },
+            1,
+        )
+
     spec_rel = manifest.get("spec")
     cfg_rel = manifest.get("cfg")
     view_rel = manifest.get("view")
     mutations = manifest.get("mutations")
-    if not isinstance(spec_rel, str) or not isinstance(cfg_rel, str):
+    if kind == "tla" and (
+        not isinstance(spec_rel, str) or not isinstance(cfg_rel, str)
+    ):
         return (
             {
                 "example": example_name,
@@ -468,11 +587,84 @@ def _run_single_demo(
     except RuntimeError as exc:
         return {"example": example_name, "status": "error", "error": str(exc)}, 1
 
-    work_root = Path(tempfile.mkdtemp(prefix=f"tla-kit-demo-{example_name}-"))
+    work_root = Path(tempfile.mkdtemp(prefix=f"proof-kit-demo-{example_name}-"))
     fetch_jar = not offline
     exit_code = 0
 
     try:
+        if kind == "pbt":
+            orig_dir = work_root / "original"
+            _copy_example_tree(example_dir, orig_dir)
+            baseline_test = _run_test_cmd(test_cmd, orig_dir)
+            baseline_test_ok = baseline_test["returncode"] == 0
+            if not baseline_test_ok:
+                exit_code = 2
+
+            pbt_mutations: List[Dict[str, Any]] = []
+            for idx, mut in enumerate(mutations):
+                if not isinstance(mut, dict):
+                    raise RuntimeError(f"Mutation #{idx} must be a JSON object.")
+                mut_id = str(mut.get("id") or f"mut-{idx + 1}")
+                mut_desc = str(mut.get("description") or "")
+                code_edits = mut.get("code_edits") or []
+                if not isinstance(code_edits, list) or not code_edits:
+                    raise RuntimeError(
+                        f"PBT mutation {mut_id!r} must define a non-empty 'code_edits' list."
+                    )
+                mut_dir = (
+                    work_root
+                    / f"mutation-{idx + 1}-{re.sub(r'[^A-Za-z0-9_.-]+', '_', mut_id)}"
+                )
+                _copy_example_tree(example_dir, mut_dir)
+                _apply_exact_edits(mut_dir, code_edits)
+                mut_test = _run_test_cmd(test_cmd, mut_dir)
+                pbt_checks: List[str] = []
+                if mut_test["returncode"] is None:
+                    raise RuntimeError(
+                        f"Test command failed to execute for mutation {mut_id!r}: "
+                        f"{mut_test['error']}"
+                    )
+                if mut_test["returncode"] == 0:
+                    pbt_checks.append(
+                        "mutated code unexpectedly passed property tests (expected non-zero exit)"
+                    )
+                mut_ok = len(pbt_checks) == 0
+                if not mut_ok:
+                    exit_code = 2
+                combined_output = "\n".join(
+                    part
+                    for part in (
+                        str(mut_test.get("stdout") or "").strip(),
+                        str(mut_test.get("stderr") or "").strip(),
+                    )
+                    if part
+                )
+                pbt_mutations.append(
+                    {
+                        "id": mut_id,
+                        "description": mut_desc,
+                        "ok": mut_ok,
+                        "test_returncode": mut_test["returncode"],
+                        "output": combined_output,
+                        "failures": pbt_checks,
+                    }
+                )
+
+            pbt_report: Dict[str, Any] = {
+                "example": example_name,
+                "kind": "pbt",
+                "status": "pass" if exit_code == 0 else "failed",
+                "baseline": {
+                    "test_ok": baseline_test_ok,
+                    "test_returncode": baseline_test["returncode"],
+                },
+                "mutations": pbt_mutations,
+            }
+            if keep_temp:
+                pbt_report["temp_dir"] = str(work_root)
+            return pbt_report, exit_code
+
+        assert isinstance(spec_rel, str) and isinstance(cfg_rel, str)
         # (a) Original baseline
         orig_dir = work_root / "original"
         _copy_example_tree(example_dir, orig_dir)
@@ -641,6 +833,7 @@ def _run_single_demo(
 
         report: Dict[str, Any] = {
             "example": example_name,
+            "kind": "tla",
             "status": "pass" if exit_code == 0 else "failed",
             "baseline": {
                 "tlc_ok": baseline_tlc_ok,
@@ -708,35 +901,64 @@ def cmd_demo(args: argparse.Namespace) -> int:
                 print(f"  temp_dir: {rep['temp_dir']}")
             continue
         base = rep["baseline"]
-        print(
-            f"  [baseline] TLC={'PASS' if base['tlc_ok'] else 'FAIL'} "
-            f"(states={base['states_generated']}, distinct={base['distinct_states']}, "
-            f"depth={base['depth']}, actions={base['actions_count']}, "
-            f"dead={len(base['dead_actions'])}) | "
-            f"tests={'PASS' if base['test_ok'] else 'FAIL'} "
-            f"(rc={base['test_returncode']})"
-        )
-        for mut in rep.get("mutations") or []:
-            tag = "CAUGHT" if mut["ok"] else "FAILED"
+        if rep.get("kind") == "pbt":
             print(
-                f"  [mutation:{mut['id']}] {tag} - {mut['description']} "
-                f"(tlc={mut['actual_status']}, invariant={mut['violated_invariant']}, "
-                f"test_rc={mut['test_returncode']})"
+                f"  [baseline] PBT={'PASS' if base['test_ok'] else 'FAIL'} "
+                f"(rc={base['test_returncode']})"
             )
-            for fail in mut.get("failures") or []:
-                print(f"    failure: {fail}")
-            if args.broken:
-                trace = mut.get("counterexample") or []
-                if trace:
-                    print("  --- Counterexample trace ---")
-                    for state_block in trace:
-                        for line in state_block.splitlines():
-                            print(f"    {line}")
-                        print("")
-                mermaid = mut.get("mermaid")
-                if mermaid:
-                    print("  --- Mermaid stateDiagram-v2 ---")
-                    print(mermaid.rstrip())
+            for mut in rep.get("mutations") or []:
+                tag = "CAUGHT" if mut["ok"] else "FAILED"
+                print(
+                    f"  [mutation:{mut['id']}] {tag} - {mut['description']} "
+                    f"(test_rc={mut['test_returncode']})"
+                )
+                for fail in mut.get("failures") or []:
+                    print(f"    failure: {fail}")
+                if args.broken and mut.get("output"):
+                    print("  --- Property test failure & shrunk counterexample ---")
+                    for line in str(mut["output"]).splitlines():
+                        stripped = line.strip()
+                        if any(
+                            stripped.startswith(prefix)
+                            for prefix in (
+                                "FAIL:",
+                                "AssertionError:",
+                                "Minimal counterexample:",
+                                "Output:",
+                                "Violation:",
+                            )
+                        ):
+                            print(f"    {stripped}")
+        else:
+            print(
+                f"  [baseline] TLC={'PASS' if base['tlc_ok'] else 'FAIL'} "
+                f"(states={base['states_generated']}, distinct={base['distinct_states']}, "
+                f"depth={base['depth']}, actions={base['actions_count']}, "
+                f"dead={len(base['dead_actions'])}) | "
+                f"tests={'PASS' if base['test_ok'] else 'FAIL'} "
+                f"(rc={base['test_returncode']})"
+            )
+            for mut in rep.get("mutations") or []:
+                tag = "CAUGHT" if mut["ok"] else "FAILED"
+                print(
+                    f"  [mutation:{mut['id']}] {tag} - {mut['description']} "
+                    f"(tlc={mut['actual_status']}, invariant={mut['violated_invariant']}, "
+                    f"test_rc={mut['test_returncode']})"
+                )
+                for fail in mut.get("failures") or []:
+                    print(f"    failure: {fail}")
+                if args.broken:
+                    trace = mut.get("counterexample") or []
+                    if trace:
+                        print("  --- Counterexample trace ---")
+                        for state_block in trace:
+                            for line in state_block.splitlines():
+                                print(f"    {line}")
+                            print("")
+                    mermaid = mut.get("mermaid")
+                    if mermaid:
+                        print("  --- Mermaid stateDiagram-v2 ---")
+                        print(mermaid.rstrip())
         if rep.get("temp_dir"):
             print(f"  temp_dir: {rep['temp_dir']}")
     print(f"demo summary: {payload['status']} ({len(reports)} example(s))")
@@ -785,13 +1007,14 @@ def _install_skills_impl(
     target_roots: Sequence[Path],
     symlink: bool,
     force: bool,
+    skill_names: Sequence[str] = SKILL_NAMES,
 ) -> Tuple[List[Dict[str, str]], List[str]]:
-    """Validate and install the 4 kit skills into target_roots.
+    """Validate and install selected kit skills into target_roots.
 
     Returns (installed_entries, conflicts_or_errors).
     """
     source_skills: Dict[str, Path] = {}
-    for name in SKILL_NAMES:
+    for name in skill_names:
         src = KIT_ROOT / "skills" / name
         if not src.is_dir():
             return [], [f"Source skill directory not found: {src}"]
@@ -800,7 +1023,7 @@ def _install_skills_impl(
     plan: List[Tuple[str, Path, Path]] = []
     conflicts: List[str] = []
     for root in target_roots:
-        for name in SKILL_NAMES:
+        for name in skill_names:
             src = source_skills[name]
             dst = root / name
             if dst.exists() or dst.is_symlink():
@@ -836,6 +1059,16 @@ def _install_skills_impl(
 
 
 def cmd_install_skills(args: argparse.Namespace) -> int:
+    try:
+        layers = _parse_layers(getattr(args, "with_layers", "all"))
+    except ValueError as exc:
+        if args.json:
+            print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
+        else:
+            print(f"error: {exc}", file=sys.stderr)
+        return 1
+    selected_skills = _skills_for_layers(layers)
+
     if not args.user and args.project is not None and not args.project.is_dir():
         msg = f"Project directory not found: {args.project}"
         if args.json:
@@ -853,6 +1086,7 @@ def cmd_install_skills(args: argparse.Namespace) -> int:
         target_roots=targets,
         symlink=args.symlink,
         force=args.force,
+        skill_names=selected_skills,
     )
     if errors:
         if args.json:
@@ -866,42 +1100,52 @@ def cmd_install_skills(args: argparse.Namespace) -> int:
         "status": "ok",
         "scope": "user" if args.user else "project",
         "host": args.host,
+        "layers": list(layers),
         "installed": installed,
     }
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
-        print(f"Installed {len(installed)} skill target(s) (host={args.host}):")
+        print(
+            f"Installed {len(installed)} skill target(s) "
+            f"(host={args.host}, layers={','.join(layers)}):"
+        )
         for item in installed:
             print(f"  [{item['mode']}] {item['skill']} -> {item['dest']}")
     return 0
 
 
-def _plan_agents_md_update(agents_path: Path) -> Tuple[str, str]:
+def _plan_agents_md_update(
+    agents_path: Path, layers: Sequence[str] = ALL_LAYERS
+) -> Tuple[str, str]:
     """Compute new AGENTS.md content and action ('create'|'append'|'update'|'unchanged')."""
+    block = _render_agents_guidance_block(layers)
     if not agents_path.exists():
-        return AGENTS_GUIDANCE_BLOCK, "create"
+        return block, "create"
     existing = agents_path.read_text(encoding="utf-8")
-    has_begin = AGENTS_BEGIN_MARKER in existing
-    has_end = AGENTS_END_MARKER in existing
-    if has_begin != has_end:
-        raise RuntimeError(
-            f"{agents_path} has an unmatched {AGENTS_BEGIN_MARKER} / "
-            f"{AGENTS_END_MARKER} marker pair."
-        )
-    if has_begin and has_end:
-        start_idx = existing.index(AGENTS_BEGIN_MARKER)
-        end_idx = existing.index(AGENTS_END_MARKER) + len(AGENTS_END_MARKER)
-        if end_idx < start_idx:
+
+    marker_pairs = (
+        (AGENTS_BEGIN_MARKER, AGENTS_END_MARKER),
+        (LEGACY_AGENTS_BEGIN_MARKER, LEGACY_AGENTS_END_MARKER),
+    )
+    for begin_m, end_m in marker_pairs:
+        has_begin = begin_m in existing
+        has_end = end_m in existing
+        if has_begin != has_end:
             raise RuntimeError(
-                f"{agents_path} has {AGENTS_END_MARKER} before {AGENTS_BEGIN_MARKER}."
+                f"{agents_path} has an unmatched {begin_m} / {end_m} marker pair."
             )
-        replacement = AGENTS_GUIDANCE_BLOCK.rstrip("\n")
-        updated = existing[:start_idx] + replacement + existing[end_idx:]
-        if not updated.endswith("\n"):
-            updated += "\n"
-        action = "unchanged" if updated == existing else "update"
-        return updated, action
+        if has_begin and has_end:
+            start_idx = existing.index(begin_m)
+            end_idx = existing.index(end_m) + len(end_m)
+            if end_idx < start_idx:
+                raise RuntimeError(f"{agents_path} has {end_m} before {begin_m}.")
+            replacement = block.rstrip("\n")
+            updated = existing[:start_idx] + replacement + existing[end_idx:]
+            if not updated.endswith("\n"):
+                updated += "\n"
+            action = "unchanged" if updated == existing else "update"
+            return updated, action
 
     sep = (
         ""
@@ -912,10 +1156,21 @@ def _plan_agents_md_update(agents_path: Path) -> Tuple[str, str]:
             else ("\n" if existing.endswith("\n") else "\n\n")
         )
     )
-    return existing + sep + AGENTS_GUIDANCE_BLOCK, "append"
+    return existing + sep + block, "append"
 
 
 def cmd_init(args: argparse.Namespace) -> int:
+    try:
+        layers = _parse_layers(getattr(args, "with_layers", "all"))
+    except ValueError as exc:
+        if args.json:
+            print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
+        else:
+            print(f"error: {exc}", file=sys.stderr)
+        return 1
+    include_tla = "tla" in layers
+    selected_skills = _skills_for_layers(layers)
+
     target_repo = args.target_repo.resolve()
     if not target_repo.is_dir():
         msg = f"Target repository directory not found: {args.target_repo}"
@@ -927,17 +1182,18 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     # Validate kit sources exist.
     missing_sources: List[str] = []
-    for fname in VENDOR_FILES:
-        if not (_TOOLS_DIR / fname).is_file():
-            missing_sources.append(str(_TOOLS_DIR / fname))
-    for fname in VENDOR_NOTICE_FILES:
-        if not (KIT_ROOT / fname).is_file():
-            missing_sources.append(str(KIT_ROOT / fname))
+    if include_tla:
+        for fname in VENDOR_FILES:
+            if not (_TOOLS_DIR / fname).is_file():
+                missing_sources.append(str(_TOOLS_DIR / fname))
+        for fname in VENDOR_NOTICE_FILES:
+            if not (KIT_ROOT / fname).is_file():
+                missing_sources.append(str(KIT_ROOT / fname))
     workflow_src = KIT_ROOT / "templates" / "workflows" / "tla.yml"
-    if not args.no_workflow and not workflow_src.is_file():
+    if include_tla and not args.no_workflow and not workflow_src.is_file():
         missing_sources.append(str(workflow_src))
     if not args.no_skills:
-        for name in SKILL_NAMES:
+        for name in selected_skills:
             if not (KIT_ROOT / "skills" / name).is_dir():
                 missing_sources.append(str(KIT_ROOT / "skills" / name))
     if missing_sources:
@@ -951,24 +1207,29 @@ def cmd_init(args: argparse.Namespace) -> int:
     # Pre-flight overwrite checks before touching target_repo.
     conflicts: List[str] = []
     dest_tla_dir = target_repo / "tools" / "tla"
-    for fname in (*VENDOR_FILES, *VENDOR_NOTICE_FILES, ".vendor-manifest.json"):
-        dest = dest_tla_dir / fname
-        if dest.exists() or dest.is_symlink():
-            if not args.force:
-                conflicts.append(str(dest))
-            elif (
-                fname in VENDOR_FILES
-                and dest.resolve() == (_TOOLS_DIR / fname).resolve()
-            ):
-                msg = f"Refusing to init kit onto itself: {target_repo}"
-                if args.json:
-                    print(json.dumps({"status": "error", "error": msg}, indent=2))
-                else:
-                    print(f"error: {msg}", file=sys.stderr)
-                return 1
+    if include_tla:
+        for fname in (*VENDOR_FILES, *VENDOR_NOTICE_FILES, ".vendor-manifest.json"):
+            dest = dest_tla_dir / fname
+            if dest.exists() or dest.is_symlink():
+                if not args.force:
+                    conflicts.append(str(dest))
+                elif (
+                    fname in VENDOR_FILES
+                    and dest.resolve() == (_TOOLS_DIR / fname).resolve()
+                ):
+                    msg = f"Refusing to init kit onto itself: {target_repo}"
+                    if args.json:
+                        print(json.dumps({"status": "error", "error": msg}, indent=2))
+                    else:
+                        print(f"error: {msg}", file=sys.stderr)
+                    return 1
 
     workflow_dst = target_repo / ".github" / "workflows" / "tla.yml"
-    if not args.no_workflow and (workflow_dst.exists() or workflow_dst.is_symlink()):
+    if (
+        include_tla
+        and not args.no_workflow
+        and (workflow_dst.exists() or workflow_dst.is_symlink())
+    ):
         if not args.force:
             conflicts.append(str(workflow_dst))
 
@@ -978,14 +1239,14 @@ def cmd_init(args: argparse.Namespace) -> int:
             host=args.host, user_level=False, project_dir=target_repo
         )
         for root in skill_roots:
-            for name in SKILL_NAMES:
+            for name in selected_skills:
                 dst = root / name
                 if (dst.exists() or dst.is_symlink()) and not args.force:
                     conflicts.append(str(dst))
 
     agents_path = target_repo / "AGENTS.md"
     try:
-        new_agents_text, agents_action = _plan_agents_md_update(agents_path)
+        new_agents_text, agents_action = _plan_agents_md_update(agents_path, layers)
     except RuntimeError as exc:
         if args.json:
             print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
@@ -1008,40 +1269,42 @@ def cmd_init(args: argparse.Namespace) -> int:
             print(f"error: {msg}", file=sys.stderr)
         return 1
 
-    # Copy canonical tools/tla/ files, license notices, and write .vendor-manifest.json.
-    dest_tla_dir.mkdir(parents=True, exist_ok=True)
     manifest_files: Dict[str, str] = {}
-    for fname in sorted(VENDOR_FILES):
-        src = _TOOLS_DIR / fname
-        dst = dest_tla_dir / fname
-        if dst.is_symlink():
-            dst.unlink()
-        shutil.copy2(src, dst)
-        manifest_files[fname] = run_tlc.sha256_file(dst)
-    for fname in sorted(VENDOR_NOTICE_FILES):
-        src = KIT_ROOT / fname
-        dst = dest_tla_dir / fname
-        if dst.is_symlink():
-            dst.unlink()
-        shutil.copy2(src, dst)
-        manifest_files[fname] = run_tlc.sha256_file(dst)
-    manifest_files = dict(sorted(manifest_files.items()))
-
-    manifest_data = {
-        "schema_version": 1,
-        "source": "tla-agent-kit",
-        "files": manifest_files,
-    }
-    manifest_path = dest_tla_dir / ".vendor-manifest.json"
-    _atomic_write_text(manifest_path, json.dumps(manifest_data, indent=2) + "\n")
-
+    manifest_path: Optional[Path] = None
     workflow_written: Optional[str] = None
-    if not args.no_workflow:
-        workflow_dst.parent.mkdir(parents=True, exist_ok=True)
-        if workflow_dst.is_symlink():
-            workflow_dst.unlink()
-        shutil.copy2(workflow_src, workflow_dst)
-        workflow_written = str(workflow_dst)
+    if include_tla:
+        # Copy canonical tools/tla/ files, license notices, and write .vendor-manifest.json.
+        dest_tla_dir.mkdir(parents=True, exist_ok=True)
+        for fname in sorted(VENDOR_FILES):
+            src = _TOOLS_DIR / fname
+            dst = dest_tla_dir / fname
+            if dst.is_symlink():
+                dst.unlink()
+            shutil.copy2(src, dst)
+            manifest_files[fname] = run_tlc.sha256_file(dst)
+        for fname in sorted(VENDOR_NOTICE_FILES):
+            src = KIT_ROOT / fname
+            dst = dest_tla_dir / fname
+            if dst.is_symlink():
+                dst.unlink()
+            shutil.copy2(src, dst)
+            manifest_files[fname] = run_tlc.sha256_file(dst)
+        manifest_files = dict(sorted(manifest_files.items()))
+
+        manifest_data = {
+            "schema_version": 1,
+            "source": "agent-proof-kit",
+            "files": manifest_files,
+        }
+        manifest_path = dest_tla_dir / ".vendor-manifest.json"
+        _atomic_write_text(manifest_path, json.dumps(manifest_data, indent=2) + "\n")
+
+        if not args.no_workflow:
+            workflow_dst.parent.mkdir(parents=True, exist_ok=True)
+            if workflow_dst.is_symlink():
+                workflow_dst.unlink()
+            shutil.copy2(workflow_src, workflow_dst)
+            workflow_written = str(workflow_dst)
 
     installed_skills: List[Dict[str, str]] = []
     if not args.no_skills:
@@ -1049,6 +1312,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             target_roots=skill_roots,
             symlink=False,
             force=args.force,
+            skill_names=selected_skills,
         )
         if skill_errors:
             if args.json:
@@ -1064,8 +1328,9 @@ def cmd_init(args: argparse.Namespace) -> int:
     payload = {
         "status": "ok",
         "target_repo": str(target_repo),
-        "vendored_dir": str(dest_tla_dir),
-        "manifest": str(manifest_path),
+        "layers": list(layers),
+        "vendored_dir": str(dest_tla_dir) if include_tla else None,
+        "manifest": str(manifest_path) if manifest_path is not None else None,
         "vendored_files": manifest_files,
         "workflow": workflow_written,
         "skills": installed_skills,
@@ -1074,9 +1339,12 @@ def cmd_init(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
-        print(f"Initialized tla-agent-kit in {target_repo}")
-        print(f"  vendored tools: {dest_tla_dir} ({len(manifest_files)} files)")
-        print(f"  manifest: {manifest_path}")
+        print(
+            f"Initialized agent-proof-kit in {target_repo} (layers={','.join(layers)})"
+        )
+        if include_tla:
+            print(f"  vendored tools: {dest_tla_dir} ({len(manifest_files)} files)")
+            print(f"  manifest: {manifest_path}")
         if workflow_written:
             print(f"  workflow: {workflow_written}")
         if installed_skills:
@@ -1230,12 +1498,12 @@ def cmd_lock(args: argparse.Namespace) -> int:
             payload = {
                 "status": "missing",
                 "lock_file": str(lock_path),
-                "diffs": [f"{lock_path.name} does not exist; run 'tla-kit lock'."],
+                "diffs": [f"{lock_path.name} does not exist; run 'proof-kit lock'."],
             }
             if args.json:
                 print(json.dumps(payload, indent=2))
             else:
-                print(f"[FAIL] {lock_path.name} does not exist; run 'tla-kit lock'.")
+                print(f"[FAIL] {lock_path.name} does not exist; run 'proof-kit lock'.")
             return 2
 
         diffs = _diff_lock_dicts(computed, existing_data)
@@ -1754,8 +2022,12 @@ def cmd_sync_skills(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = KitArgumentParser(
-        prog="tla-kit",
-        description="Zero-dependency CLI for TLA+ formal verification, drift checks, and statecharts.",
+        prog="proof-kit",
+        description=(
+            "Zero-dependency CLI for multi-layer agent verification: TLA+ formal "
+            "proofs, deterministic property testing, empirical verification, and "
+            "mechanical guardrails."
+        ),
     )
     sub = parser.add_subparsers(
         dest="command",
@@ -1789,18 +2061,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_demo = sub.add_parser(
         "demo",
-        help="Run bundled examples and mutation checks in isolated temp copies.",
+        help="Run bundled TLA+ and PBT examples and mutation checks in isolated temp copies.",
     )
     p_demo.add_argument(
         "--example",
-        choices=("atomic-file-lock", "service-reload-rollback", "all"),
+        choices=("atomic-file-lock", "service-reload-rollback", "redactor-pbt", "all"),
         default="all",
         help="Example to run (default: all).",
     )
     p_demo.add_argument(
         "--broken",
         action="store_true",
-        help="Print counterexample traces and Mermaid diagrams for broken variants.",
+        help="Print counterexample traces, shrunk PBT cases, and Mermaid diagrams for broken variants.",
     )
     p_demo.add_argument(
         "--offline",
@@ -1822,9 +2094,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_init = sub.add_parser(
         "init",
-        help="Vendor tools/tla/, CI workflow, skills, and AGENTS.md block into a target repo.",
+        help="Vendor selected verification layers, workflow, skills, and AGENTS.md block into a target repo.",
     )
     p_init.add_argument("target_repo", type=Path, help="Target repository directory.")
+    p_init.add_argument(
+        "--with",
+        dest="with_layers",
+        type=str,
+        default="all",
+        help="Layers to install: 'all' or comma-separated subset of tla,pbt,verify,guardrails (default: all).",
+    )
     p_init.add_argument(
         "--host",
         choices=("default", "claude", "codex", "antigravity", "cursor", "all"),
@@ -1848,7 +2127,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_skills = sub.add_parser(
         "install-skills",
-        help="Install the 4 agent skills into project or user skill folders.",
+        help="Install modular proof skills into project or user skill folders.",
+    )
+    p_skills.add_argument(
+        "--with",
+        dest="with_layers",
+        type=str,
+        default="all",
+        help="Skill layers to install: 'all' or comma-separated subset of tla,pbt,verify,guardrails (default: all).",
     )
     scope_group = p_skills.add_mutually_exclusive_group()
     scope_group.add_argument(

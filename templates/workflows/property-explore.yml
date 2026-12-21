@@ -1,0 +1,66 @@
+name: property-explore
+
+on:
+  schedule:
+    - cron: '17 9 * * 0'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Optional integer seed to reproduce a prior exploration run
+        required: false
+        default: ''
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: property-explore-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  explore-python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Compute rotating exploration seed
+        id: seed
+        env:
+          INPUT_SEED: ${{ inputs.seed }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_SEED}" ]; then
+            case "${INPUT_SEED}" in
+              *[!0-9]*)
+                echo "seed must be a non-negative integer" >&2
+                exit 1
+                ;;
+            esac
+            seed="${INPUT_SEED}"
+          else
+            seed="$(date -u +%Y%W%j)"
+          fi
+          echo "value=${seed}" >> "${GITHUB_OUTPUT}"
+          echo "Using rotating property-test seed: ${seed}"
+
+      - name: Run weekly property-based exploration
+        env:
+          HYPOTHESIS_PROFILE: explore
+          PBT_SEED: ${{ steps.seed.outputs.value }}
+          PBT_MAX_EXAMPLES: '500'
+        run: |
+          set -euo pipefail
+          # Replace with your repository's property-test suite command, for example:
+          #   pytest --hypothesis-seed="${PBT_SEED}" tests/test_*_properties.py
+          python3 -m unittest discover -s examples/redactor-pbt -p "test_*.py" -v

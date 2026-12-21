@@ -1,8 +1,8 @@
 # Fail-Closed Semantics and Limits
 
-Every verifier in `tla-agent-kit` fails closed. Ambiguous output, missing
-coverage blocks, unverified binaries, missing lockfile entries, and no-op spec
-edits all fail rather than silently returning green.
+Every verifier in `agent-proof-kit` fails closed. Ambiguous output, missing
+coverage blocks, unverified binaries, missing lockfile entries, no-op spec
+edits, and unkilled demo mutants all fail rather than silently returning green.
 
 ## Exit Codes
 
@@ -11,12 +11,12 @@ Every CLI entrypoint (`kit.py`, `run_tlc.py`, `check_spec_drift.py`,
 
 | Exit code | Meaning | Examples |
 | --- | --- | --- |
-| `0` | Pass | All models passed TLC with complete coverage and zero dead actions; anchors and drift checks passed; `tla.lock.json` matched; or `--check-only` found a verified backend |
-| `1` | Runtime or usage error | Missing or SHA-256-mismatched `tla2tools.jar`, TLA+ syntax or config error, TLC timeout, invalid CLI flags, malformed lockfile, or Git failure |
-| `2` | Verification or drift finding | Invariant violation, deadlock, dead action (`total == 0`), incomplete or unrecognized strict coverage block, zero models or orphan `.tla`/`.cfg`, stale covered code, broken or ambiguous `file:line` anchor, unanchored spec under `--strict`, whitespace-only PR spec diff, or `tla.lock.json` regression |
+| `0` | Pass | All models passed TLC with complete coverage and zero dead actions; anchors and drift checks passed; `tla.lock.json` matched; demo baselines passed and every mutation was caught; or `--check-only` found a verified backend |
+| `1` | Runtime or usage error | Missing or SHA-256-mismatched `tla2tools.jar`, TLA+ syntax or config error, TLC timeout, invalid CLI flags or unknown `--with` layer, malformed lockfile, or Git failure |
+| `2` | Verification or drift finding | Invariant violation, deadlock, dead action (`total == 0`), incomplete or unrecognized strict coverage block, zero models or orphan `.tla`/`.cfg`, stale covered code, broken or ambiguous `file:line` anchor, unanchored spec under `--strict`, whitespace-only PR spec diff, `tla.lock.json` regression, or a demo mutant that survived testing |
 
-Scripts and CI jobs can distinguish broken tooling (`1`) from genuine model or
-drift findings (`2`) without scraping prose logs.
+Scripts and CI jobs can distinguish broken tooling (`1`) from genuine model,
+mutation, or drift findings (`2`) without scraping prose logs.
 
 ## TLC Execution and Coverage Completeness
 
@@ -91,6 +91,25 @@ anchors:
   code `2` so a contributor or agent cannot bypass the drift check without a
   substantive spec review.
 
+## Property-Based Testing and Mutant-Kill Semantics
+
+Layer 2 (`property-based-testing`) and `examples/redactor-pbt/` follow four
+rules so property tests stay fast, deterministic, and trustworthy:
+
+- **Deterministic PR CI profile:** Fix the RNG seed and example budget in pull
+  request CI so runs are reproducible and never flake due to random exploration
+  or wall-clock deadlines.
+- **Weekly rotating-seed exploration:** Run wider budgets on a scheduled
+  workflow (`templates/workflows/property-explore.yml`) and pin every newly
+  discovered shrunk counterexample permanently in the deterministic PR suite.
+- **Collection guards:** Assert the test harness actually collects and runs a
+  non-zero example count so empty or skipped property suites cannot silently
+  pass.
+- **Mutant-kill proof:** Before trusting any new property test, introduce a
+  realistic 1-line bug (mutant) and prove the property fails on it; if the
+  mutant survives, tighten the property or generator before reverting the
+  mutant. In `kit.py demo`, a surviving mutant exits `2`.
+
 ## Statechart Soundness Boundaries
 
 `statechart.py` loads `run_tlc.py` strictly from its own directory and enforces
@@ -102,18 +121,24 @@ at or below `--max-states` (default `2000`).
 
 ## Honest Limits
 
-Be clear about what a green `kit.py verify` run does and does not establish:
+Be clear about what a green run across these layers does and does not establish:
 
 - **Bounded model checking checks the model you wrote against a finite state
   space.** Passing TLC means no violation exists inside the configured
-  `CONSTANTS` bounds for the actions you modeled. It does not prove your Python
-  or TypeScript implementation is equivalent to the TLA+ spec, nor does it rule
-  out bugs that appear only beyond your bounds (for example with 4 workers when
-  you checked 2) or in unmodeled layers like OS signals or network partitions.
+  `CONSTANTS` bounds for the actions you modeled. It does not prove your Python,
+  TypeScript, or Go implementation is equivalent to the TLA+ spec, nor does it
+  rule out bugs that appear only beyond your bounds or in unmodeled layers like
+  OS signals or network partitions.
 - **Drift detection is a co-change review trigger, not semantic proof.**
   Updating a `.tla` file in the same pull request as covered source code clears
   the drift gate (assuming the diff is not whitespace-only and all anchors
   resolve). A human or agent still has to inspect the diff to verify that the
   model accurately reflects the new code.
+- **Property-based testing searches within your generator's domain.** If your
+  strategy cannot generate an adversarial shape (for example deeply nested
+  escapes or overlapping prefixes), PBT will not find bugs in that shape.
+- **Empirical verification proves observed behavior in the exercised runtime.**
+  An isolated `verify-<app>` pass proves real code works against its tested
+  fixtures and boundaries; it does not replace concurrency modeling or fuzzing.
 - **POSIX-only runner.** `tools/tla/` targets macOS and Linux POSIX shells and
   filesystem semantics. Native Windows paths and shells are not supported.

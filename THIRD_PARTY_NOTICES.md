@@ -8,14 +8,18 @@ This repository builds on and interoperates with the following open-source proje
 - License: MIT License
 - Copyright: `Copyright (c) 2026 Lauren Tan`
 
-The following skills in `tla-agent-kit` were adapted from `pstack`:
+The following eight skills in `agent-proof-kit` were adapted from `pstack`:
 
 - `skills/statechart/SKILL.md` (adapted from `pstack/skills/statechart`)
 - `skills/create-formal-verification-skill/SKILL.md` (adapted from `pstack/skills/create-formal-verification-skill`)
 - `skills/maintain-formal-verification-skill/SKILL.md` (adapted from `pstack/skills/maintain-formal-verification-skill`)
 - `skills/state-machine-audit/SKILL.md` (selected workflow headings and verification principles adapted from `pstack`)
+- `skills/create-verification-skill/SKILL.md` (adapted from `pstack/skills/create-verification-skill`)
+- `skills/maintain-verification-skill/SKILL.md` (adapted from `pstack/skills/maintain-verification-skill`)
+- `skills/correct/SKILL.md` (adapted from `pstack/skills/correct`)
+- `skills/blast-radius/SKILL.md` (adapted from `pstack/skills/blast-radius`)
 
-`tla-agent-kit` focuses on formal verification with TLA+ and TLC. If you also want empirical verification skills that launch, drive, and capture evidence from running applications, visit the upstream `pstack` project at the link above.
+`skills/property-based-testing/SKILL.md`, the Python toolchain under `tools/tla/`, the runnable examples under `examples/`, and the starter templates under `templates/` are original MIT-licensed work by `agent-proof-kit` contributors.
 
 ```text
 MIT License

@@ -1,34 +1,49 @@
-# Adopting `tla-agent-kit`
+# Adopting `agent-proof-kit`
 
-Add TLA+ model checking, drift detection, and fail-closed CI to an existing
-Python or Node/TypeScript repository in about five minutes.
+Add deterministic multi-layer agent verification to an existing Python,
+Node/TypeScript, or Go repository in about five minutes.
 
 ## Prerequisites
 
 - macOS or Linux (POSIX environment)
 - Python 3.9 or newer (stdlib only; no pip packages required)
-- Java 11 or newer (to run `tla2tools.jar`)
+- Java 11 or newer (only required if you adopt the `tla` layer)
 - Git
 
-## 1. Vendor the Kit Into Your Repo
+## 1. Choose Your Layers and Vendor Into Your Repo
 
-Clone a pinned release tag of `tla-agent-kit` and run `init` against your
+Clone a pinned release tag of `agent-proof-kit` and run `init` against your
 target repository:
 
 ```sh
-git clone --branch v0.1.0 --depth 1 https://github.com/veteranbv/tla-agent-kit.git /tmp/tla-agent-kit
-/tmp/tla-agent-kit/bin/tla-kit init /path/to/your-repo
+git clone --branch v0.2.0 --depth 1 https://github.com/veteranbv/agent-proof-kit.git /tmp/agent-proof-kit
+
+# Install all four layers (default: tla,pbt,verify,guardrails)
+/tmp/agent-proof-kit/bin/proof-kit init /path/to/your-repo
+
+# Or pick only the layers your repo needs
+/tmp/agent-proof-kit/bin/proof-kit init /path/to/your-repo --with tla,pbt
+/tmp/agent-proof-kit/bin/proof-kit init /path/to/your-repo --with pbt,verify,guardrails
 ```
 
-By default, `init` copies four things into `/path/to/your-repo`:
+By default (`--with all`), `init` adds four things to `/path/to/your-repo`:
 
-- `tools/tla/`: the Python toolchain (`kit.py`, `run_tlc.py`,
-  `check_spec_drift.py`, `statechart.py`, and `tla2tools.lock.json`)
-- `.github/workflows/tla.yml`: the fail-closed GitHub Actions workflow
-- `.agents/skills/` and `.claude/skills/`: the four formal verification skills
-  (project-local by default; pass `--user` only if you want user-home installs)
+- `tools/tla/`: the stdlib-only Python toolchain (`kit.py`, `run_tlc.py`,
+  `check_spec_drift.py`, `statechart.py`, `tla2tools.lock.json`, `LICENSE`,
+  `THIRD_PARTY_NOTICES.md`, and `.vendor-manifest.json`) when `tla` is selected
+- `.github/workflows/tla.yml`: the fail-closed GitHub Actions workflow when
+  `tla` is selected
+- `.agents/skills/` and `.claude/skills/`: the skills for your chosen layers
+  (project-local by default; use `install-skills --user` only if you want
+  user-home installs)
+- A managed `<!-- agent-proof-kit:begin -->` block in `AGENTS.md` routing
+  coding agents to the right verification layer by failure mode
 
-## 2. Fetch and Verify `tla2tools.jar`
+When `tla` is omitted (for example `--with pbt,guardrails`), `init` skips
+`tools/tla/` and `.github/workflows/tla.yml` and installs only the selected
+skills and `AGENTS.md` block.
+
+## 2. Layer 1 (`tla`): Fetch `tla2tools.jar`, Write a Spec, and Lock
 
 Inside your target repository, check your environment and download the
 SHA-256-pinned TLC jar:
@@ -42,12 +57,9 @@ python3 -I tools/tla/kit.py doctor --fetch
 `tools/tla/tla2tools.lock.json` before saving it in the local cache. The jar is
 never committed to Git.
 
-## 3. Wire Into Python or Node/TypeScript
+### Wire Into Node/TypeScript or Python
 
-### Node / TypeScript
-
-Add a script to `package.json` so developers and agents can invoke the exact
-same gate through `npm`, `pnpm`, or `bun`:
+For Node/TypeScript repos, add a script to `package.json`:
 
 ```json
 {
@@ -57,12 +69,7 @@ same gate through `npm`, `pnpm`, or `bun`:
 }
 ```
 
-Run it with `npm run verify:tla` (or `pnpm verify:tla`).
-
-### Python
-
-Run the verifier directly from the repo root (or wrap it in your `Makefile` or
-`justfile`):
+For Python repos, invoke the verifier directly (or from a `Makefile` / `justfile`):
 
 ```sh
 python3 -I tools/tla/kit.py verify --format text
@@ -71,7 +78,7 @@ python3 -I tools/tla/kit.py verify --format text
 Running with `python3 -I` isolates Python from local files in the working
 directory and matches what CI executes.
 
-## 4. Write Your First Spec
+### Write Your First Spec
 
 Create a small `.tla` and `.cfg` pair next to the subsystem you want to guard
 (or under `formal/tla/`). Two rules keep drift detection green under `--strict`:
@@ -107,25 +114,39 @@ TypeOK == state \in {"idle", "running", "done"}
 ```
 
 Create a matching `JobQueue.cfg` with `INIT`, `NEXT`, `CONSTANTS`, and
-`INVARIANTS`.
-
-## 5. Stage, Lock, Commit, and Verify
-
-Discovery uses `git ls-files` and drift checking uses Git commit history, so
-stage your covered source and model files first, generate `tla.lock.json`,
-commit, and then run `verify`:
+`INVARIANTS`, then stage, lock, commit, and verify:
 
 ```sh
 git add src/ formal/tla/ tools/tla/ .github/workflows/tla.yml .agents/ .claude/ AGENTS.md
 python3 -I tools/tla/kit.py lock
 git add tla.lock.json
-git commit -m "Adopt tla-agent-kit"
+git commit -m "Adopt agent-proof-kit"
 python3 -I tools/tla/kit.py verify --format text
 ```
 
 `tla.lock.json` is required by `kit.py verify` by default so deleting the
 lockfile or removing models, `Next` actions, or `INVARIANTS` fails CI with exit
 code `2`.
+
+## 3. Layers 2, 3, and 4 (`pbt`, `verify`, `guardrails`)
+
+Copy the starter templates that fit your language and stack from `templates/`:
+
+- **Layer 2 (`pbt`):** Start from
+  `templates/pbt/python-hypothesis/test_properties_template.py`,
+  `templates/pbt/js-fast-check/properties.test.mjs`, or
+  `templates/pbt/go-fuzz/fuzz_template_test.go`. Keep PR CI fast and
+  deterministic (fixed seed, bounded examples, zero flaky timeouts), pin shrunk
+  counterexamples permanently, prove every property kills a 1-line mutant, and
+  optionally copy `templates/workflows/property-explore.yml` for weekly
+  rotating-seed exploration.
+- **Layer 3 (`verify`):** Use the installed `create-verification-skill` skill
+  (and `templates/verify/feature-map.template.md`) to generate a project-local
+  `.agents/skills/verify-<app>/SKILL.md` that launches, drives, captures proof
+  artifacts from, and cleans up your real CLI, API, daemon, or UI.
+- **Layer 4 (`guardrails`):** Use `correct` whenever a mistake class occurs
+  twice (tracking rules in `templates/guardrails/rule-enforcement-table.template.md`)
+  and `blast-radius` before merging small, risky, or shared-boundary diffs.
 
 ## Declaring `helper_modules`
 
@@ -161,17 +182,22 @@ The vendored `.github/workflows/tla.yml` handles pull requests and pushes to
 Only out-of-repo specs (specs stored outside the audited repository's Git
 history) should set optional `\* @sync-commit: <full-sha>`.
 
-## Upgrading Vendored Files
+## Upgrading From `tla-agent-kit` `v0.1.0` or Later Releases
 
-When a new release tag of `tla-agent-kit` ships:
+When a new release tag of `agent-proof-kit` ships:
 
 1. Clone the new release tag into a temporary directory.
 2. Re-run `init --force` (from the new clone) against your repository to
-   refresh `tools/tla/`, `.github/workflows/tla.yml`, and installed skills:
+   refresh `tools/tla/`, `.github/workflows/tla.yml`, installed skills, and the
+   managed `AGENTS.md` block:
 
 ```sh
-/tmp/tla-agent-kit/bin/tla-kit init --force /path/to/your-repo
+/tmp/agent-proof-kit/bin/proof-kit init --force /path/to/your-repo
 ```
+
+Existing `<!-- tla-agent-kit:begin -->` blocks in `AGENTS.md` are replaced in
+place with `<!-- agent-proof-kit:begin -->` automatically, and `bin/tla-kit`
+continues to work as a backwards-compatible alias.
 
 3. Run the vendor integrity check and full verification gate:
 
@@ -179,7 +205,3 @@ When a new release tag of `tla-agent-kit` ships:
 python3 -I tools/tla/kit.py verify-vendor
 python3 -I tools/tla/kit.py verify --format text
 ```
-
-`verify-vendor` checks that your vendored `tools/tla/` files, bundled skill
-scripts, and pinned `tla2tools.lock.json` are intact and uncorrupted before you
-commit the upgrade.

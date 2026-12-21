@@ -19,6 +19,22 @@ SKILL_NAMES: Tuple[str, ...] = (
     "statechart",
     "create-formal-verification-skill",
     "maintain-formal-verification-skill",
+    "property-based-testing",
+    "create-verification-skill",
+    "maintain-verification-skill",
+    "correct",
+    "blast-radius",
+)
+
+PSTACK_ADAPTED_SKILLS: Tuple[str, ...] = (
+    "state-machine-audit",
+    "statechart",
+    "create-formal-verification-skill",
+    "maintain-formal-verification-skill",
+    "create-verification-skill",
+    "maintain-verification-skill",
+    "correct",
+    "blast-radius",
 )
 
 SKILL_SCRIPT_SYNC_PAIRS: Tuple[Tuple[str, str], ...] = (
@@ -194,7 +210,17 @@ class RepoHygieneTests(unittest.TestCase):
             self.assertTrue(lic.is_file(), f"Missing LICENSE in skills/{skill_name}")
             text = lic.read_text(encoding="utf-8")
             self.assertIn("MIT License", text)
-            self.assertIn("Copyright (c) 2026 Lauren Tan", text)
+            self.assertIn("Copyright (c) 2026 agent-proof-kit contributors", text)
+            if skill_name in PSTACK_ADAPTED_SKILLS:
+                self.assertIn("Copyright (c) 2026 Lauren Tan", text)
+
+        for wrapper in ("bin/proof-kit", "bin/tla-kit"):
+            wrapper_path = REPO_ROOT / wrapper
+            self.assertTrue(wrapper_path.is_file(), f"Missing wrapper: {wrapper}")
+            self.assertTrue(
+                bool(wrapper_path.stat().st_mode & 0o111),
+                f"Wrapper is not executable: {wrapper}",
+            )
 
     def test_workflows_pin_shas_restrict_permissions_and_avoid_run_interpolation(
         self,
@@ -207,7 +233,7 @@ class RepoHygieneTests(unittest.TestCase):
                 *(REPO_ROOT / "templates" / "workflows").glob("*.yaml"),
             ]
         )
-        self.assertGreaterEqual(len(workflows), 3)
+        self.assertGreaterEqual(len(workflows), 4)
 
         for wf in workflows:
             rel = wf.relative_to(REPO_ROOT).as_posix()

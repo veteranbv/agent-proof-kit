@@ -1,43 +1,66 @@
-# tla-agent-kit
+# agent-proof-kit
 
-*Find the hidden state machines in your codebase and keep their TLA+ specs honest in CI.*
+*Deterministic proof harness for coding agents: TLA+ formal models, property-based testing, empirical verification, and mechanical guardrails.*
 
-Production bugs love implicit state machines: boolean flag clusters,
-read-then-write lock races, crash windows between an external side effect and a
-database update. `tla-agent-kit` packages a stdlib-only Python runner,
-fail-closed GitHub Actions workflow, Mermaid statechart compiler, and four
-portable agent skills so coding agents can model those workflows in TLA+, check
-them with TLC, and keep the specs synced with real code on every pull request.
+AI coding agents write plausible code fast and skip subtle edge cases just as
+fast: lock races, overlapping redactor bugs, broken CLI flows, and repeated
+regressions that only live in prose docs. `agent-proof-kit` packages a
+stdlib-only Python runner, hardened GitHub Actions workflows, starter templates,
+and nine portable agent skills so agents verify work by failure mode and prove
+every check fails on a real bug before merging.
 
 [**Try it in 60 seconds**](#try-it-in-60-seconds) ·
+[Four proof layers](#four-proof-layers) ·
 [Adopt in 5 minutes](#adopt-in-5-minutes) ·
 [What fails closed](#what-fails-closed) ·
 [Limits](#what-this-kit-does-and-does-not-prove) ·
 [Skills & agents](#included-skills-and-agent-compatibility)
 
-[![CI](https://github.com/veteranbv/tla-agent-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/veteranbv/tla-agent-kit/actions/workflows/ci.yml)
-[![TLA+](https://github.com/veteranbv/tla-agent-kit/actions/workflows/tla.yml/badge.svg)](https://github.com/veteranbv/tla-agent-kit/actions/workflows/tla.yml)
-[![License: MIT](https://img.shields.io/github/license/veteranbv/tla-agent-kit)](LICENSE)
+[![CI](https://github.com/veteranbv/agent-proof-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/veteranbv/agent-proof-kit/actions/workflows/ci.yml)
+[![TLA+](https://github.com/veteranbv/agent-proof-kit/actions/workflows/tla.yml/badge.svg)](https://github.com/veteranbv/agent-proof-kit/actions/workflows/tla.yml)
+[![License: MIT](https://img.shields.io/github/license/veteranbv/agent-proof-kit)](LICENSE)
 
-> If you are an agent: run `./bin/tla-kit --help`, read
+> If you are an agent: run `./bin/proof-kit --help`, read
 > [AGENTS.md](AGENTS.md) and [docs/semantics.md](docs/semantics.md), and check
-> [skills/](skills/) for audit, statechart, and maintenance workflows.
+> [skills/](skills/) to route work to the right verification layer.
+
+## Four proof layers
+
+Route verification by failure mode instead of treating every subsystem with the
+same hammer:
+
+```mermaid
+flowchart LR
+    Code["Code Change / Subsystem"] --> L1["Layer 1: Formal TLA+<br/>Locks, retries, crash windows<br/>(state-machine-audit, statechart)"]
+    Code --> L2["Layer 2: Property Testing<br/>Parsers, redactors, validators<br/>(property-based-testing)"]
+    Code --> L3["Layer 3: Empirical Verify<br/>CLIs, APIs, daemons, UIs<br/>(create/maintain-verification-skill)"]
+    Code --> L4["Layer 4: Guardrails<br/>Repeated bugs & risky diffs<br/>(correct, blast-radius)"]
+    L1 --> Gate["Fail-Closed CI + Mutant-Kill Proof"]
+    L2 --> Gate
+    L3 --> Gate
+    L4 --> Gate
+```
+
+Adopt the whole stack (`--with all`) or pick only the layers a repo needs
+(`--with tla`, `--with pbt,guardrails`, `--with verify`).
 
 ## Try it in 60 seconds
 
-Requires Python 3.9+, Java 11+, and Git on macOS or Linux. Clone the pinned
-release, fetch the SHA-256-verified `tla2tools.jar`, and run the broken lock
-demo to watch TLC catch a real race:
+Requires Python 3.9+, Java 11+ (for TLA+ demos), and Git on macOS or Linux.
+Clone the pinned release, fetch the SHA-256-verified `tla2tools.jar`, and run
+the broken-variant demos to watch TLC catch a lock race and deterministic PBT
+catch an overlapping-secret redaction leak:
 
 ```sh
-git clone --branch v0.1.0 --depth 1 https://github.com/veteranbv/tla-agent-kit.git
-cd tla-agent-kit
-./bin/tla-kit doctor --fetch
-./bin/tla-kit demo --broken
+git clone --branch v0.2.0 --depth 1 https://github.com/veteranbv/agent-proof-kit.git
+cd agent-proof-kit
+./bin/proof-kit doctor --fetch
+./bin/proof-kit demo --example atomic-file-lock --broken
+./bin/proof-kit demo --example redactor-pbt --broken
 ```
 
 ```text
-$ ./bin/tla-kit demo --broken
+$ ./bin/proof-kit demo --example atomic-file-lock --broken
 === Demo: atomic-file-lock [PASS] ===
   [baseline] TLC=PASS (states=12, distinct=8, depth=4, actions=5, dead=0) | tests=PASS (rc=0)
   [mutation:split-acquisition] CAUGHT - Split atomic exclusive creation into separate existence check and file write (tlc=violation, invariant=MutualExclusion, test_rc=1)
@@ -45,19 +68,7 @@ $ ./bin/tla-kit demo --broken
     State 1: <Initial predicate>
     /\ lockHeld = FALSE
     /\ pc = [w1 |-> "idle", w2 |-> "idle"]
-
-    State 2: <CheckFree("w1") line 25, col 5 to line 28, col 25 of module AtomicFileLock>
-    /\ lockHeld = FALSE
-    /\ pc = [w1 |-> "checked", w2 |-> "idle"]
-
-    State 3: <CheckFree("w2") line 25, col 5 to line 28, col 25 of module AtomicFileLock>
-    /\ lockHeld = FALSE
-    /\ pc = [w1 |-> "checked", w2 |-> "checked"]
-
-    State 4: <CreateLock("w1") line 32, col 5 to line 34, col 40 of module AtomicFileLock>
-    /\ lockHeld = TRUE
-    /\ pc = [w1 |-> "inside", w2 |-> "checked"]
-
+    ...
     State 5: <CreateLock("w2") line 32, col 5 to line 34, col 40 of module AtomicFileLock>
     /\ lockHeld = TRUE
     /\ pc = [w1 |-> "inside", w2 |-> "inside"]
@@ -66,21 +77,44 @@ $ ./bin/tla-kit demo --broken
     S4 : Both inside (lock held) [BREAKS: MutualExclusion]
     ...
 demo summary: pass (1 example(s))
+
+$ ./bin/proof-kit demo --example redactor-pbt --broken
+=== Demo: redactor-pbt [PASS] ===
+  [baseline] PBT=PASS (rc=0)
+  [mutation:naive-sequential-replace] CAUGHT - Replace span-merging redaction with naive sequential str.replace (leaks overlapping prefix tails) (test_rc=1)
+  --- Property test failure & shrunk counterexample ---
+    FAIL: test_deterministic_property_suite_with_shrinking (...)
+    AssertionError: Property failed (seed=20261221)
+    Minimal counterexample: text='x_y10x_y10', secrets=['x_y10']
+    Output: '[REDACTED][REDACTED]'
+    Violation: span-union mismatch: got='[REDACTED][REDACTED]', expected='[REDACTED]'
+    ...
+    AssertionError: "order-dependent redaction: forward='auth=[REDACTED]_tail ok', reversed='auth=[REDACTED] ok'" ...
+demo summary: pass (1 example(s))
 ```
 
-The demo runs entirely in temporary copies without touching your checkout: it
-verifies the fixed model and regression tests pass, applies the seeded race
-mutation, proves TLC catches `MutualExclusion` and the regression test fails,
-and renders the Mermaid statechart with the violating state highlighted. Run
-`./bin/tla-kit demo --example all` to verify both the Python and Node examples.
+Every demo runs in isolated temporary copies without modifying your checkout.
+Run `./bin/proof-kit demo --example all` to verify all three bundled examples
+(Python TLA+ lock, Node/ESM TLA+ reloader, and stdlib-only Python PBT redactor).
+You can run `--example redactor-pbt` even without Java installed.
 
 ## Adopt in 5 minutes
 
-Vendor the stdlib-only toolchain, CI workflow, and project-local skills into
-any Python or Node/TypeScript repository:
+Vendor the toolchain, hardened TLA+ CI workflow, project-local skills, and
+managed `AGENTS.md` guidance block into any Python, Node/TypeScript, or Go repo:
 
 ```sh
-./bin/tla-kit init /path/to/your-repo
+# Install all four layers (default)
+./bin/proof-kit init /path/to/your-repo
+
+# Or install only the layers you need
+./bin/proof-kit init /path/to/your-repo --with tla,pbt
+./bin/proof-kit init /path/to/your-repo --with pbt,verify,guardrails
+```
+
+When `tla` is selected, fetch the pinned TLC jar and wire your first spec:
+
+```sh
 cd /path/to/your-repo
 python3 -I tools/tla/kit.py doctor --fetch
 ```
@@ -97,22 +131,31 @@ For Node/TypeScript repos, add one script to `package.json`:
 
 Write your first `.tla` and `.cfg` files using `\* @covers: src/file.ext` and
 repo-relative `\* src/file.ext:line` anchors (omit `@sync-commit:` for in-repo
-specs so GitHub squash-merge stays green), stage them so Git tracks the files,
-generate `tla.lock.json`, commit, and verify:
+specs so GitHub squash-merge stays green), stage them, generate `tla.lock.json`,
+commit, and verify:
 
 ```sh
 git add src/ formal/tla/ tools/tla/ .github/workflows/tla.yml .agents/ .claude/ AGENTS.md
 python3 -I tools/tla/kit.py lock
 git add tla.lock.json
-git commit -m "Adopt tla-agent-kit"
+git commit -m "Adopt agent-proof-kit"
 python3 -I tools/tla/kit.py verify --format text
 ```
 
-`.github/workflows/tla.yml` runs the same fail-closed gate on pull requests and
-`main` with `permissions: {}` at workflow level, `contents: read` at job level,
-zero secrets, and a fresh SHA-256-verified jar. See
-[docs/adopting.md](docs/adopting.md) for `helper_modules`, squash-merge
-details, and vendor upgrades.
+For Layer 2 (PBT), Layer 3 (empirical verify), and Layer 4 (guardrails), copy
+starter files from [`templates/`](templates/):
+
+- `templates/pbt/python-hypothesis/test_properties_template.py`
+- `templates/pbt/js-fast-check/properties.test.mjs`
+- `templates/pbt/go-fuzz/fuzz_template_test.go`
+- `templates/workflows/property-explore.yml` (weekly rotating-seed exploration)
+- `templates/verify/feature-map.template.md`
+- `templates/guardrails/rule-enforcement-table.template.md`
+
+See [docs/adopting.md](docs/adopting.md) for modular `--with` adoption,
+`helper_modules`, squash-merge behavior, and upgrading from `tla-agent-kit`
+`v0.1.0` (`bin/tla-kit` remains as a backwards-compatible alias and
+`<!-- tla-agent-kit:begin -->` blocks migrate automatically on `init --force`).
 
 ## What fails closed
 
@@ -124,43 +167,53 @@ details, and vendor upgrades.
 | Broken or ambiguous `file:line` anchor, or missing `@covers:` | Fails `--strict` drift check | `2` |
 | Deleted model, removed `Next` action, or dropped `INVARIANT` | Fails `tla.lock.json` integrity check until `kit.py lock` is reviewed | `2` |
 | Incomplete or unrecognized TLC coverage output (`--strict`) | Refuses to guess and fails strict coverage check | `2` |
+| Seeded mutation passes demo test or TLC check | Fails mutation proof (`demo` exits non-zero) | `2` |
 | Missing or SHA-256-mismatched `tla2tools.jar` | Refuses to invoke Java | `1` |
-| TLA+ syntax error, config error, or timeout | Fails with error summary | `1` |
+| TLA+ syntax error, config error, invalid `--with`, or timeout | Fails with error summary | `1` |
 
 Full contract in [docs/semantics.md](docs/semantics.md).
 
 ## What this kit does and does not prove
 
-- **Bounded model checking checks the model you wrote against the finite state
-  space you configured.** A green TLC run does not prove your implementation
-  matches the `.tla` spec, and it does not rule out bugs outside your chosen
-  bounds or unmodeled runtime layers.
+- **Bounded TLA+ model checking checks the model you wrote against a finite
+  state space.** A green TLC run does not prove your implementation matches the
+  `.tla` spec, and it does not rule out bugs outside your chosen bounds or
+  unmodeled runtime layers.
 - **Drift detection is a co-change review trigger, not semantic proof.**
   Editing a `.tla` spec alongside covered source code clears the drift gate as
   long as the edit is not whitespace-only and anchors resolve. Someone still
   needs to review the diff to confirm the model describes the new code.
+- **Property-based testing explores finite randomized inputs, not universal
+  correctness.** Deterministic CI profiles plus mutant-kill verification make
+  PBT fast and reliable on PRs, and weekly rotating-seed exploration widens the
+  search, but generated inputs only cover what your strategies can produce.
+- **Empirical verification proves observed behavior in an isolated runtime.**
+  A green `verify-<app>` run captures real command output, HTTP responses, or
+  artifacts against the tested environment; it does not substitute for modeling
+  concurrency races or fuzzing untrusted inputs.
 - **POSIX only (macOS and Linux).** Native Windows shells and paths are not
   supported.
-- **Formal verification only.** This kit focuses on TLA+ models, TLC coverage,
-  and drift gates. If you also want empirical verification skills that launch
-  and drive running applications, use upstream
-  [`pstack`](https://github.com/cursor/plugins/tree/main/pstack).
 
 ## Included skills and agent compatibility
 
-| Skill | What it does |
-| --- | --- |
-| [`state-machine-audit`](skills/state-machine-audit/SKILL.md) | Find explicit and implicit state machines, model them in TLA+, run TLC with coverage, and report bugs plus structural constraints |
-| [`statechart`](skills/statechart/SKILL.md) | Compile TLC's reachable state graph into a Mermaid `stateDiagram-v2` and shortest-counterexample summary |
-| [`create-formal-verification-skill`](skills/create-formal-verification-skill/SKILL.md) | Create a repo-local `.agents/skills/verify-<area>/SKILL.md` check, prove it can fail, and lock it in `tla.lock.json` |
-| [`maintain-formal-verification-skill`](skills/maintain-formal-verification-skill/SKILL.md) | Re-sync drifted specs and verify skills from code after merges or refactors, separating drift from real bugs |
+| Layer | Skill | What it does |
+| --- | --- | --- |
+| `tla` | [`state-machine-audit`](skills/state-machine-audit/SKILL.md) | Find explicit and implicit state machines, model them in TLA+, run TLC with coverage, and report bugs plus structural constraints |
+| `tla` | [`statechart`](skills/statechart/SKILL.md) | Compile TLC's reachable state graph into a Mermaid `stateDiagram-v2` and shortest-counterexample summary |
+| `tla` | [`create-formal-verification-skill`](skills/create-formal-verification-skill/SKILL.md) | Create a repo-local `.agents/skills/verify-<area>/SKILL.md` check, prove it can fail, and lock it in `tla.lock.json` |
+| `tla` | [`maintain-formal-verification-skill`](skills/maintain-formal-verification-skill/SKILL.md) | Re-sync drifted specs and verify skills from code after merges or refactors, separating drift from real bugs |
+| `pbt` | [`property-based-testing`](skills/property-based-testing/SKILL.md) | Write deterministic CI property tests and fuzzers (Hypothesis, fast-check, Go `testing.F`) with regression pinning and mutant-kill proof |
+| `verify` | [`create-verification-skill`](skills/create-verification-skill/SKILL.md) | Build a repo-local empirical verification skill and user-POV feature map that drives real code and captures proof artifacts |
+| `verify` | [`maintain-verification-skill`](skills/maintain-verification-skill/SKILL.md) | Keep a repo-local empirical verification skill and feature map aligned with source via live isolated passes |
+| `guardrails` | [`correct`](skills/correct/SKILL.md) | Group repeated mistakes (2+ occurrences) into classes and enforce at the highest layer that works, proven on a real past bug |
+| `guardrails` | [`blast-radius`](skills/blast-radius/SKILL.md) | Trace what a risky diff can break outside its patch and prove the key safety assumption by executing real code |
 
 | Agent | Project-local default (`init`) | User-global opt-in (`--user`) | No-install path |
 | --- | --- | --- | --- |
-| Claude Code | `.claude/skills/` | `~/.claude/skills/` | `AGENTS.md` + `bin/tla-kit` |
-| Codex | `.agents/skills/` | `~/.agents/skills/` | `AGENTS.md` + `bin/tla-kit` |
-| Antigravity | `.agents/skills/` | `~/.gemini/config/skills/` | `AGENTS.md` + `bin/tla-kit` |
-| Cursor | `.cursor/skills/` (via `--host cursor` or `all`) | `~/.cursor/skills/` | `AGENTS.md` + `bin/tla-kit` |
+| Claude Code | `.claude/skills/` | `~/.claude/skills/` | `AGENTS.md` + `bin/proof-kit` |
+| Codex | `.agents/skills/` | `~/.agents/skills/` | `AGENTS.md` + `bin/proof-kit` |
+| Antigravity | `.agents/skills/` | `~/.gemini/config/skills/` | `AGENTS.md` + `bin/proof-kit` |
+| Cursor | `.cursor/skills/` (via `--host cursor` or `all`) | `~/.cursor/skills/` | `AGENTS.md` + `bin/proof-kit` |
 
 See [docs/agents.md](docs/agents.md) for what is CI-verified versus manually
 tested across agent clients.
@@ -172,10 +225,14 @@ MIT licensed; see [LICENSE](LICENSE).
 Thanks to Lauren Tan and
 [`cursor/plugins/pstack`](https://github.com/cursor/plugins/tree/main/pstack)
 (MIT License), from which `statechart`, `create-formal-verification-skill`,
-`maintain-formal-verification-skill`, and selected audit principles were
-adapted. Thanks to the [TLA+ project](https://github.com/tlaplus/tlaplus) for
-TLC (`tla2tools.jar`, MIT License, downloaded at runtime with SHA-256
-verification and never redistributed here).
+`maintain-formal-verification-skill`, `create-verification-skill`,
+`maintain-verification-skill`, `correct`, `blast-radius`, and selected
+`state-machine-audit` principles were adapted. `property-based-testing`, the
+stdlib-only TLA+/PBT runner (`tools/tla/`), examples, and workflow templates
+are original MIT-licensed work in `agent-proof-kit`. Thanks to the
+[TLA+ project](https://github.com/tlaplus/tlaplus) for TLC (`tla2tools.jar`,
+MIT License, downloaded at runtime with SHA-256 verification and never
+redistributed here).
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md),
 [SECURITY.md](SECURITY.md), and [CHANGELOG.md](CHANGELOG.md).
