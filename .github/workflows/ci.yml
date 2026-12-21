@@ -366,13 +366,15 @@ jobs:
       - name: Smoke test JS fast-check starter template on v4 and v5
         run: |
           set -euo pipefail
-          for fc_ver in "4.11.1" "5.0.1"; do
+          for fc_tag in "v4" "v5"; do
             SCRATCH="$(mktemp -d)"
-            cp templates/pbt/js-fast-check/properties.test.mjs "${SCRATCH}/"
+            cp "tests/fixtures/fast-check-${fc_tag}/package.json" \
+               "tests/fixtures/fast-check-${fc_tag}/package-lock.json" \
+               templates/pbt/js-fast-check/properties.test.mjs \
+               "${SCRATCH}/"
             (
               cd "${SCRATCH}"
-              npm init -y >/dev/null
-              npm install --no-audit --no-fund --ignore-scripts "fast-check@${fc_ver}" >/dev/null
+              npm ci --no-audit --no-fund --ignore-scripts >/dev/null
               node --test properties.test.mjs
               PBT_NUM_RUNS=1 node --test properties.test.mjs
               set +e
@@ -380,7 +382,7 @@ jobs:
               bad_rc=$?
               set -e
               if [ "${bad_rc}" -eq 0 ] || [ "${bad_rc}" -eq 124 ]; then
-                echo "Expected fast rejection of PBT_NUM_RUNS=abc on fast-check@${fc_ver}, got ${bad_rc}" >&2
+                echo "Expected fast rejection of PBT_NUM_RUNS=abc on fast-check-${fc_tag}, got ${bad_rc}" >&2
                 exit 1
               fi
             )
