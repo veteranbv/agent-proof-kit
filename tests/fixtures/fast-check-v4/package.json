@@ -1,0 +1,8 @@
+{
+  "name": "agent-proof-kit-fast-check-v4-smoke",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "fast-check": "4.11.1"
+  }
+}

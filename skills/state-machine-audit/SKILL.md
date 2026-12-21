@@ -108,7 +108,7 @@ python3 -I tools/tla/check_spec_drift.py --repo . --strict --format text
 
   If `tools/tla/` is not vendored in the target repository, run the bundled
   `scripts/check_spec_drift.py` inside this skill's directory with the same
-  flags. If the repo already uses `tla-agent-kit`, you can also run
+  flags. If the repo already uses `agent-proof-kit`, you can also run
   `python3 -I tools/tla/kit.py verify --format text` for a full baseline.
 
 Use these hotspots to rank which machines to model in Phase 3.
@@ -243,7 +243,7 @@ python3 -I tools/tla/run_tlc.py path/to/Machine.tla --strict --coverage --timeou
    plain-English transition summary so the user can check whether the model
    matches intent.
 6. **Lock tracked specs when committing into a repo.** If the user asks to
-   commit the new specs into a repository that uses `tla-agent-kit`, run
+   commit the new specs into a repository that uses `agent-proof-kit`, run
    `python3 -I tools/tla/kit.py lock` to update `tla.lock.json` and confirm
    `python3 -I tools/tla/kit.py verify --format text` passes cleanly.
 

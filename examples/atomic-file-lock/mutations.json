@@ -3,6 +3,11 @@
   "spec": "AtomicFileLock.tla",
   "cfg": "AtomicFileLock.cfg",
   "view": "view.json",
+  "test_runner": "unittest",
+  "required_baseline_tests": [
+    "test_sequential_acquire_busy_and_release",
+    "test_concurrent_acquire_enforces_mutual_exclusion"
+  ],
   "test_cmd": [
     "python3",
     "-m",
@@ -20,6 +25,9 @@
       "description": "Split atomic exclusive creation into separate existence check and file write",
       "expected_status": "violation",
       "expected_invariant": "MutualExclusion",
+      "expected_failed_tests": [
+        "test_concurrent_acquire_enforces_mutual_exclusion"
+      ],
       "spec_edits": [
         {
           "file": "AtomicFileLock.tla",

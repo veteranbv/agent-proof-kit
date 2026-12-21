@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "kind": "pbt",
+  "test_runner": "unittest",
+  "test_cmd": [
+    "python3",
+    "-m",
+    "unittest",
+    "discover",
+    "-s",
+    ".",
+    "-p",
+    "test_*.py",
+    "-v"
+  ],
+  "required_baseline_tests": [
+    "test_pinned_regression_examples",
+    "test_marker_boundary_contract",
+    "test_property_no_secret_bytes_leak",
+    "test_property_order_invariance_and_idempotency"
+  ],
+  "mutations": [
+    {
+      "id": "naive-sequential-replace",
+      "description": "Replace span-merging redaction with naive sequential str.replace (leaks overlapping prefix tails)",
+      "expected_failed_tests": [
+        "test_property_no_secret_bytes_leak",
+        "test_property_order_invariance_and_idempotency"
+      ],
+      "code_edits": [
+        {
+          "file": "redactor.py",
+          "find": "    spans = _find_secret_spans(text, effective_secrets)\n    if not spans:\n        return text\n\n    parts: List[str] = []\n    cursor = 0\n    for span_start, span_end in spans:\n        parts.append(text[cursor:span_start])\n        parts.append(marker)\n        cursor = span_end\n    parts.append(text[cursor:])\n    return \"\".join(parts)",
+          "replace": "    out = text\n    for secret in effective_secrets:\n        out = out.replace(secret, marker)\n    return out"
+        }
+      ]
+    }
+  ]
+}
