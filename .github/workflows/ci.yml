@@ -205,7 +205,7 @@ jobs:
               git add -A
               python3 -I tools/tla/kit.py lock --fetch-jar
               git add tla.lock.json
-              git commit -m "Adopt tla-agent-kit"
+              git commit -m "Adopt agent-proof-kit"
 
               # Baseline verification on main must pass.
               python3 -I tools/tla/kit.py verify --format text
@@ -328,3 +328,74 @@ jobs:
               raise SystemExit("Expected at least one Mermaid diagram in repository docs")
           print(f"Validated {checked} Mermaid diagram block(s)")
           PY
+
+  template-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Smoke test Python Hypothesis starter template
+        run: |
+          set -euo pipefail
+          python3 -m pip install --disable-pip-version-check "pytest==8.3.5" "hypothesis==6.130.8"
+          SCRATCH="$(mktemp -d)"
+          mkdir -p "${SCRATCH}/tests"
+          cp templates/pbt/python-hypothesis/test_properties_template.py "${SCRATCH}/tests/"
+          (
+            cd "${SCRATCH}"
+            pytest -q tests/test_*properties*.py
+            HYPOTHESIS_PROFILE=explore PBT_SEED=20261221 pytest -q --hypothesis-seed=20261221 tests/test_*properties*.py
+          )
+
+      - name: Smoke test JS fast-check starter template on v4 and v5
+        run: |
+          set -euo pipefail
+          for fc_ver in "4.11.1" "5.0.1"; do
+            SCRATCH="$(mktemp -d)"
+            cp templates/pbt/js-fast-check/properties.test.mjs "${SCRATCH}/"
+            (
+              cd "${SCRATCH}"
+              npm init -y >/dev/null
+              npm install --no-audit --no-fund --ignore-scripts "fast-check@${fc_ver}" >/dev/null
+              node --test properties.test.mjs
+              PBT_NUM_RUNS=1 node --test properties.test.mjs
+              set +e
+              PBT_NUM_RUNS=abc timeout 10 node --test properties.test.mjs
+              bad_rc=$?
+              set -e
+              if [ "${bad_rc}" -eq 0 ] || [ "${bad_rc}" -eq 124 ]; then
+                echo "Expected fast rejection of PBT_NUM_RUNS=abc on fast-check@${fc_ver}, got ${bad_rc}" >&2
+                exit 1
+              fi
+            )
+          done
+
+      - name: Smoke test Go fuzz template in a multi-package module
+        run: |
+          set -euo pipefail
+          SCRATCH="$(mktemp -d)"
+          mkdir -p "${SCRATCH}/second"
+          cp templates/pbt/go-fuzz/fuzz_template_test.go "${SCRATCH}/"
+          printf 'package second\n' > "${SCRATCH}/second/doc.go"
+          (
+            cd "${SCRATCH}"
+            go mod init example.com/smoke
+            go test ./...
+            go test -run=^$ -fuzz=^FuzzNormalizeIdempotent$ -fuzztime=3s .
+          )

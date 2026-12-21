@@ -3,10 +3,17 @@
   "spec": "ServiceReloadRollback.tla",
   "cfg": "ServiceReloadRollback.cfg",
   "view": "view.json",
+  "test_runner": "node-test",
   "test_cmd": [
     "node",
     "--test",
+    "--test-reporter=tap",
     "reloader.test.mjs"
+  ],
+  "required_baseline_tests": [
+    "happy path reload confirms candidate and clears rollbackTarget",
+    "failed reload rolls back to prior known-good config",
+    "stop request interleaved before failed reload still rolls back to known-good config"
   ],
   "mutations": [
     {
@@ -14,6 +21,9 @@
       "description": "Clear rollbackTarget during candidate activation before reload confirmation",
       "expected_status": "violation",
       "expected_invariant": "KnownGoodRollbackPreserved",
+      "expected_failed_tests": [
+        "stop request interleaved before failed reload still rolls back to known-good config"
+      ],
       "spec_edits": [
         {
           "file": "ServiceReloadRollback.tla",

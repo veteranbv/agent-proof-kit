@@ -34,6 +34,13 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install test dependencies
+        run: |
+          set -euo pipefail
+          # Replace with your repository's hash-pinned requirements or lockfile install,
+          # for example: python3 -m pip install --require-hashes -r requirements-dev.txt
+          python3 -m pip install --disable-pip-version-check pytest hypothesis
+
       - name: Compute rotating exploration seed
         id: seed
         env:
@@ -58,9 +65,14 @@ jobs:
         env:
           HYPOTHESIS_PROFILE: explore
           PBT_SEED: ${{ steps.seed.outputs.value }}
-          PBT_MAX_EXAMPLES: '500'
         run: |
           set -euo pipefail
-          # Replace with your repository's property-test suite command, for example:
-          #   pytest --hypothesis-seed="${PBT_SEED}" tests/test_*_properties.py
-          python3 -m unittest discover -s examples/redactor-pbt -p "test_*.py" -v
+          shopt -s nullglob
+          prop_files=(tests/test_*properties*.py)
+          if [ "${#prop_files[@]}" -eq 0 ]; then
+            echo "No property test files matching tests/test_*properties*.py found." >&2
+            echo "Copy templates/pbt/python-hypothesis/test_properties_template.py to tests/ or update the glob in this workflow." >&2
+            exit 1
+          fi
+          # pytest exits 5 if zero tests are collected (fail closed).
+          pytest -q --hypothesis-seed="${PBT_SEED}" "${prop_files[@]}"

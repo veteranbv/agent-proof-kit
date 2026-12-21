@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "kind": "pbt",
+  "test_runner": "unittest",
   "test_cmd": [
     "python3",
     "-m",
@@ -9,12 +10,23 @@
     "-s",
     ".",
     "-p",
-    "test_*.py"
+    "test_*.py",
+    "-v"
+  ],
+  "required_baseline_tests": [
+    "test_pinned_regression_examples",
+    "test_marker_boundary_contract",
+    "test_property_no_secret_bytes_leak",
+    "test_property_order_invariance_and_idempotency"
   ],
   "mutations": [
     {
       "id": "naive-sequential-replace",
       "description": "Replace span-merging redaction with naive sequential str.replace (leaks overlapping prefix tails)",
+      "expected_failed_tests": [
+        "test_property_no_secret_bytes_leak",
+        "test_property_order_invariance_and_idempotency"
+      ],
       "code_edits": [
         {
           "file": "redactor.py",

@@ -63,9 +63,9 @@ Fix the highest-frequency classes in focused commits. For every new check:
 Keep a concise table in the repository's `AGENTS.md` (or linked invariant doc)
 pairing each standing rule with what mechanically enforces it:
 
-| Rule | Enforced by |
-| :--- | :--- |
-| One-line invariant statement | Exact type, lint rule, CI job, or test path |
+| Rule | Layer | Enforced by | Failure-proof test |
+| :--- | :--- | :--- | :--- |
+| One-line invariant statement | Architecture / Types / Lint / CI / Test | Exact type, lint rule, CI job, or test path | Real past commit or 1-line mutant that fails loud |
 
 - When corrected on a new mistake, fix the issue and record the rule.
 - If a rule is already listed with prose only (or no enforcement) and repeats,

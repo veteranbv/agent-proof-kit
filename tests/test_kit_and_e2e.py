@@ -929,6 +929,168 @@ class KitInstallSkillsTests(unittest.TestCase):
                 self.assertEqual(proc_w.returncode, 0, proc_w.stdout + proc_w.stderr)
                 self.assertIn("proof-kit", proc_w.stdout)
 
+    def test_council_fail_closed_regressions(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="proof-kit-council-") as td:
+            root = Path(td)
+
+            # 1. Sequential additive init preserves earlier AGENTS.md layers; --replace narrows.
+            add_repo = root / "additive"
+            add_repo.mkdir()
+            p1 = _run_kit(["init", str(add_repo), "--with", "tla", "--json"])
+            self.assertEqual(p1.returncode, 0, p1.stdout + p1.stderr)
+            p2 = _run_kit(["init", str(add_repo), "--with", "pbt", "--json"])
+            self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
+            add_agents = (add_repo / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertIn("state-machine-audit", add_agents)
+            self.assertIn("property-based-testing", add_agents)
+
+            p3 = _run_kit(
+                [
+                    "init",
+                    str(add_repo),
+                    "--with",
+                    "pbt",
+                    "--replace",
+                    "--force",
+                    "--json",
+                ]
+            )
+            self.assertEqual(p3.returncode, 0, p3.stdout + p3.stderr)
+            rep_agents = (add_repo / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertIn("property-based-testing", rep_agents)
+            self.assertNotIn("state-machine-audit", rep_agents)
+
+            # 2. --no-skills never writes "Installed skills" into AGENTS.md.
+            ns_repo = root / "no-skills-pbt"
+            ns_repo.mkdir()
+            p_ns = _run_kit(
+                ["init", str(ns_repo), "--with", "pbt", "--no-skills", "--json"]
+            )
+            self.assertEqual(p_ns.returncode, 0, p_ns.stdout + p_ns.stderr)
+            ns_agents = (ns_repo / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertNotIn("Installed skills", ns_agents)
+            self.assertIn("Skill bundles: none installed", ns_agents)
+
+            # 3. verify-vendor passes when adopter has an unrelated skills/ dir,
+            #    and fails closed (exit 2) when a required entry is deleted from manifest.
+            adopter = root / "adopter-with-skills"
+            (adopter / "skills" / "custom").mkdir(parents=True)
+            (adopter / "skills" / "custom" / "SKILL.md").write_text(
+                "# Custom skill\n", encoding="utf-8"
+            )
+            p_ad = _run_kit(["init", str(adopter), "--with", "tla", "--json"])
+            self.assertEqual(p_ad.returncode, 0, p_ad.stdout + p_ad.stderr)
+            adopter_kit = adopter / "tools" / "tla" / "kit.py"
+            p_vv_ok = _run_kit(
+                ["verify-vendor", "--json"], script=adopter_kit, cwd=adopter
+            )
+            self.assertEqual(p_vv_ok.returncode, 0, p_vv_ok.stdout + p_vv_ok.stderr)
+
+            manifest_path = adopter / "tools" / "tla" / ".vendor-manifest.json"
+            mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
+            del mdata["files"]["run_tlc.py"]
+            manifest_path.write_text(
+                json.dumps(mdata, indent=2) + "\n", encoding="utf-8"
+            )
+            p_vv_missing = _run_kit(
+                ["verify-vendor", "--json"], script=adopter_kit, cwd=adopter
+            )
+            self.assertEqual(
+                p_vv_missing.returncode, 2, p_vv_missing.stdout + p_vv_missing.stderr
+            )
+            self.assertEqual(json.loads(p_vv_missing.stdout)["status"], "drift")
+
+            # 4. Contradictory --require-lock and --allow-missing-lock exit 1.
+            p_clash = _run_kit(
+                [
+                    "verify",
+                    "--require-lock",
+                    "--allow-missing-lock",
+                    "--repo",
+                    str(REPO_ROOT),
+                ]
+            )
+            self.assertEqual(p_clash.returncode, 1, p_clash.stdout + p_clash.stderr)
+
+            # 5. Syntax-error mutant and disabled generated test both fail demo (exit 2).
+            kit_syn = root / "kit-syn"
+            shutil.copytree(
+                REPO_ROOT,
+                kit_syn,
+                ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc", ".tmp"),
+            )
+            pbt_mut = kit_syn / "examples" / "redactor-pbt" / "mutations.json"
+            mut_obj = json.loads(pbt_mut.read_text(encoding="utf-8"))
+            mut_obj["mutations"][0]["code_edits"][0]["replace"] = (
+                "    syntax error here"
+            )
+            pbt_mut.write_text(json.dumps(mut_obj, indent=2) + "\n", encoding="utf-8")
+            p_syn = _run_kit(
+                ["demo", "--example", "redactor-pbt", "--json"],
+                script=kit_syn / "tools" / "tla" / "kit.py",
+                cwd=kit_syn,
+            )
+            self.assertEqual(p_syn.returncode, 2, p_syn.stdout + p_syn.stderr)
+            syn_data = json.loads(p_syn.stdout)
+            self.assertFalse(syn_data["examples"][0]["mutations"][0]["ok"])
+
+            # TLA syntax-error code mutant also fails closed (cannot count as CAUGHT).
+            _require_verified_tlc(self)
+            tla_mut = kit_syn / "examples" / "atomic-file-lock" / "mutations.json"
+            tla_obj = json.loads(tla_mut.read_text(encoding="utf-8"))
+            tla_obj["mutations"][0]["code_edits"][0]["replace"] = "        syntax error"
+            tla_mut.write_text(json.dumps(tla_obj, indent=2) + "\n", encoding="utf-8")
+            p_tla_syn = _run_kit(
+                ["demo", "--example", "atomic-file-lock", "--offline", "--json"],
+                script=kit_syn / "tools" / "tla" / "kit.py",
+                cwd=kit_syn,
+            )
+            self.assertEqual(
+                p_tla_syn.returncode, 2, p_tla_syn.stdout + p_tla_syn.stderr
+            )
+            self.assertFalse(
+                json.loads(p_tla_syn.stdout)["examples"][0]["mutations"][0]["ok"]
+            )
+
+            kit_dis = root / "kit-dis"
+            shutil.copytree(
+                REPO_ROOT,
+                kit_dis,
+                ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc", ".tmp"),
+            )
+            pbt_test = kit_dis / "examples" / "redactor-pbt" / "test_redactor_pbt.py"
+            pbt_test.write_text(
+                pbt_test.read_text(encoding="utf-8").replace(
+                    "def test_property_no_secret_bytes_leak",
+                    "def disabled_property_no_secret_bytes_leak",
+                ),
+                encoding="utf-8",
+            )
+            p_dis = _run_kit(
+                ["demo", "--example", "redactor-pbt", "--json"],
+                script=kit_dis / "tools" / "tla" / "kit.py",
+                cwd=kit_dis,
+            )
+            self.assertEqual(p_dis.returncode, 2, p_dis.stdout + p_dis.stderr)
+            dis_data = json.loads(p_dis.stdout)
+            self.assertFalse(dis_data["examples"][0]["baseline"]["test_ok"])
+
+            # 6. Untracked .tla/.cfg file fails verify closed (exit 2) instead of false PASS.
+            _require_verified_tlc(self)
+            untracked_repo = root / "untracked-tla"
+            _create_two_model_repo(untracked_repo)
+            self.assertEqual(
+                _run_kit(["lock", "--repo", str(untracked_repo)]).returncode, 0
+            )
+            _commit_all(untracked_repo, "Add lock")
+            (untracked_repo / "specs" / "Unstaged.tla").write_text(
+                "---- MODULE Unstaged ----\nBROKEN SYNTAX\n====\n", encoding="utf-8"
+            )
+            p_un = _run_kit(["verify", "--repo", str(untracked_repo), "--json"])
+            self.assertEqual(p_un.returncode, 2, p_un.stdout + p_un.stderr)
+            un_data = json.loads(p_un.stdout)
+            self.assertEqual(un_data["untracked_tla_files"], ["specs/Unstaged.tla"])
+
 
 if __name__ == "__main__":
     unittest.main()

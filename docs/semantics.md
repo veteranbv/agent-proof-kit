@@ -12,8 +12,8 @@ Every CLI entrypoint (`kit.py`, `run_tlc.py`, `check_spec_drift.py`,
 | Exit code | Meaning | Examples |
 | --- | --- | --- |
 | `0` | Pass | All models passed TLC with complete coverage and zero dead actions; anchors and drift checks passed; `tla.lock.json` matched; demo baselines passed and every mutation was caught; or `--check-only` found a verified backend |
-| `1` | Runtime or usage error | Missing or SHA-256-mismatched `tla2tools.jar`, TLA+ syntax or config error, TLC timeout, invalid CLI flags or unknown `--with` layer, malformed lockfile, or Git failure |
-| `2` | Verification or drift finding | Invariant violation, deadlock, dead action (`total == 0`), incomplete or unrecognized strict coverage block, zero models or orphan `.tla`/`.cfg`, stale covered code, broken or ambiguous `file:line` anchor, unanchored spec under `--strict`, whitespace-only PR spec diff, `tla.lock.json` regression, or a demo mutant that survived testing |
+| `1` | Runtime or usage error | Missing or SHA-256-mismatched `tla2tools.jar`, TLA+ syntax or config error, TLC timeout, invalid CLI flags (`--with`, contradictory `--require-lock` + `--allow-missing-lock`), malformed lockfile, or Git failure |
+| `2` | Verification or drift finding | Invariant violation, deadlock, dead action (`total == 0`), incomplete or unrecognized strict coverage block, zero models or orphan `.tla`/`.cfg`, untracked `.tla`/`.cfg` files during `verify`, stale covered code, broken or ambiguous `file:line` anchor, unanchored spec under `--strict`, whitespace-only PR spec diff, `tla.lock.json` regression, incomplete or tampered `.vendor-manifest.json`, or a demo mutant that survived testing or failed via syntax/import error instead of an assertion failure |
 
 Scripts and CI jobs can distinguish broken tooling (`1`) from genuine model,
 mutation, or drift findings (`2`) without scraping prose logs.
@@ -106,9 +106,10 @@ rules so property tests stay fast, deterministic, and trustworthy:
   non-zero example count so empty or skipped property suites cannot silently
   pass.
 - **Mutant-kill proof:** Before trusting any new property test, introduce a
-  realistic 1-line bug (mutant) and prove the property fails on it; if the
-  mutant survives, tighten the property or generator before reverting the
-  mutant. In `kit.py demo`, a surviving mutant exits `2`.
+  realistic 1-line bug (mutant) and prove the property fails with an assertion
+  failure (not a `SyntaxError` or `ImportError`!) before reverting the mutant.
+  In `kit.py demo`, a surviving mutant, missing required baseline test, or
+  syntax/import error exits `2`.
 
 ## Statechart Soundness Boundaries
 

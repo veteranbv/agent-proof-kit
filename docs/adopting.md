@@ -41,7 +41,15 @@ By default (`--with all`), `init` adds four things to `/path/to/your-repo`:
 
 When `tla` is omitted (for example `--with pbt,guardrails`), `init` skips
 `tools/tla/` and `.github/workflows/tla.yml` and installs only the selected
-skills and `AGENTS.md` block.
+skills and `AGENTS.md` block. Subsequent `init --with <layer>` runs merge into
+your existing managed `AGENTS.md` block automatically so adding a layer never
+erases earlier guidance (pass `--replace` if you intentionally want to narrow
+the managed block).
+
+If you include `tla` in a repository that does not have any `.tla` specs yet,
+`.github/workflows/tla.yml` fails closed until you commit your first `.tla`/`.cfg`
+pair and `tla.lock.json`. For repositories without stateful protocols or lock
+races, omit `tla` (`--with pbt,verify,guardrails`).
 
 ## 2. Layer 1 (`tla`): Fetch `tla2tools.jar`, Write a Spec, and Lock
 
@@ -138,8 +146,9 @@ Copy the starter templates that fit your language and stack from `templates/`:
   `templates/pbt/go-fuzz/fuzz_template_test.go`. Keep PR CI fast and
   deterministic (fixed seed, bounded examples, zero flaky timeouts), pin shrunk
   counterexamples permanently, prove every property kills a 1-line mutant, and
-  optionally copy `templates/workflows/property-explore.yml` for weekly
-  rotating-seed exploration.
+  copy `templates/workflows/property-explore.yml` to `.github/workflows/`
+  (pair it with `tests/test_*properties*.py` and replace the pip install line
+  with your repo's pinned lockfile).
 - **Layer 3 (`verify`):** Use the installed `create-verification-skill` skill
   (and `templates/verify/feature-map.template.md`) to generate a project-local
   `.agents/skills/verify-<app>/SKILL.md` that launches, drives, captures proof

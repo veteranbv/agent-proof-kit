@@ -1,7 +1,8 @@
 // Starter template for deterministic Go native fuzzing (testing.F).
-// PR CI runs committed corpus (`go test ./...`) plus a short smoke pass:
-//   go test -run=^$ -fuzz=^FuzzNormalizeIdempotent$ -fuzztime=3s ./...
-// Weekly exploration runs `-fuzztime=60s` and commits any new corpus entries.
+// PR CI runs committed corpus (`go test ./...`) plus a short smoke pass targeting
+// one package at a time (Go rejects `-fuzz` with multi-package `./...`):
+//   go test -run=^$ -fuzz=^FuzzNormalizeIdempotent$ -fuzztime=3s .
+// Weekly exploration runs `-fuzztime=60s` per package and commits new corpus entries.
 
 package example
 

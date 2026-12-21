@@ -71,7 +71,7 @@ python3 -I tools/tla/check_spec_drift.py --repo . --spec examples/atomic-file-lo
 ```
 
 If `tla2tools.jar` is not cached locally yet, fetch and verify it first with
-`./bin/tla-kit doctor --fetch`.
+`./bin/proof-kit doctor --fetch` (or `python3 -I tools/tla/kit.py doctor --fetch`).
 
 ## Reading Results
 

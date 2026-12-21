@@ -214,7 +214,7 @@ Exit codes from `run_tlc.py`:
 - `2`: `violation`, `deadlock`, or `dead_actions`
 - `1`: `syntax_error`, `timeout`, `unavailable`, unverified jar, or runtime error
 
-When committing specs into a repo using `tla-agent-kit`, run
+When committing specs into a repo using `agent-proof-kit`, run
 `python3 -I tools/tla/kit.py lock` to record the model, `Next` actions, and
 `INVARIANTS` in `tla.lock.json`, then verify with
 `python3 -I tools/tla/kit.py verify --format text`.

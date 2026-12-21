@@ -31,25 +31,29 @@ same hammer:
 
 ```mermaid
 flowchart LR
-    Code["Code Change / Subsystem"] --> L1["Layer 1: Formal TLA+<br/>Locks, retries, crash windows<br/>(state-machine-audit, statechart)"]
-    Code --> L2["Layer 2: Property Testing<br/>Parsers, redactors, validators<br/>(property-based-testing)"]
-    Code --> L3["Layer 3: Empirical Verify<br/>CLIs, APIs, daemons, UIs<br/>(create/maintain-verification-skill)"]
-    Code --> L4["Layer 4: Guardrails<br/>Repeated bugs & risky diffs<br/>(correct, blast-radius)"]
-    L1 --> Gate["Fail-Closed CI + Mutant-Kill Proof"]
+    Code["Code Change / Subsystem"] --> L1["Layer 1: Formal TLA+<br/>Locks, retries, crash windows<br/>(fail-closed CI + lockfile)"]
+    Code --> L2["Layer 2: Property Testing<br/>Parsers, redactors, validators<br/>(templates + explore CI)"]
+    Code --> L3["Layer 3: Empirical Verify<br/>CLIs, APIs, daemons, UIs<br/>(verify-* skills + feature maps)"]
+    Code --> L4["Layer 4: Guardrails<br/>Repeated bugs & risky diffs<br/>(correct + blast-radius skills)"]
+    L1 --> Gate["Verified Evidence Before Merge"]
     L2 --> Gate
     L3 --> Gate
     L4 --> Gate
 ```
 
 Adopt the whole stack (`--with all`) or pick only the layers a repo needs
-(`--with tla`, `--with pbt,guardrails`, `--with verify`).
+(`--with tla`, `--with pbt,guardrails`, `--with verify`). `tla` installs
+executable fail-closed CI (`.github/workflows/tla.yml` + `tools/tla/`); `pbt`,
+`verify`, and `guardrails` install portable agent skills and pair with the
+starter templates under [`templates/`](templates/).
 
 ## Try it in 60 seconds
 
-Requires Python 3.9+, Java 11+ (for TLA+ demos), and Git on macOS or Linux.
-Clone the pinned release, fetch the SHA-256-verified `tla2tools.jar`, and run
-the broken-variant demos to watch TLC catch a lock race and deterministic PBT
-catch an overlapping-secret redaction leak:
+Requires Python 3.9+ and Git on macOS or Linux, plus Java 11+ for TLA+ demos
+and Node 18+ for `--example service-reload-rollback` (`--example all`). Clone
+the pinned release, fetch the SHA-256-verified `tla2tools.jar`, and run the
+broken-variant demos to watch TLC catch a lock race and deterministic PBT
+catch an overlapping-secret redaction tail leak:
 
 ```sh
 git clone --branch v0.2.0 --depth 1 https://github.com/veteranbv/agent-proof-kit.git
@@ -83,13 +87,12 @@ $ ./bin/proof-kit demo --example redactor-pbt --broken
   [baseline] PBT=PASS (rc=0)
   [mutation:naive-sequential-replace] CAUGHT - Replace span-merging redaction with naive sequential str.replace (leaks overlapping prefix tails) (test_rc=1)
   --- Property test failure & shrunk counterexample ---
-    FAIL: test_deterministic_property_suite_with_shrinking (...)
-    AssertionError: Property failed (seed=20261221)
-    Minimal counterexample: text='x_y10x_y10', secrets=['x_y10']
-    Output: '[REDACTED][REDACTED]'
-    Violation: span-union mismatch: got='[REDACTED][REDACTED]', expected='[REDACTED]'
+    FAIL: test_property_no_secret_bytes_leak (...)
+    AssertionError: Property failed (seed=20261221, executed=47)
+    Shrunk counterexample: text='xa', secrets=['x', 'xa']
+    Output: '[REDACTED]a'
+    Violation: secret bytes leaked past redaction: remaining='a', expected_non_secret='' (output='[REDACTED]a')
     ...
-    AssertionError: "order-dependent redaction: forward='auth=[REDACTED]_tail ok', reversed='auth=[REDACTED] ok'" ...
 demo summary: pass (1 example(s))
 ```
 
@@ -167,9 +170,11 @@ See [docs/adopting.md](docs/adopting.md) for modular `--with` adoption,
 | Broken or ambiguous `file:line` anchor, or missing `@covers:` | Fails `--strict` drift check | `2` |
 | Deleted model, removed `Next` action, or dropped `INVARIANT` | Fails `tla.lock.json` integrity check until `kit.py lock` is reviewed | `2` |
 | Incomplete or unrecognized TLC coverage output (`--strict`) | Refuses to guess and fails strict coverage check | `2` |
-| Seeded mutation passes demo test or TLC check | Fails mutation proof (`demo` exits non-zero) | `2` |
+| Untracked `.tla` or `.cfg` files present during `verify` | Fails closed so unstaged specs are never silently skipped | `2` |
+| Seeded mutation passes or hits a syntax/import error in `demo` | Fails mutation proof (requires real assertion failure, 0 errors) | `2` |
+| Missing or tampered file in `tools/tla/.vendor-manifest.json` | Fails `verify-vendor` in CI | `2` |
 | Missing or SHA-256-mismatched `tla2tools.jar` | Refuses to invoke Java | `1` |
-| TLA+ syntax error, config error, invalid `--with`, or timeout | Fails with error summary | `1` |
+| TLA+ syntax error, config error, invalid `--with`, contradictory lock flags, or timeout | Fails with error summary | `1` |
 
 Full contract in [docs/semantics.md](docs/semantics.md).
 

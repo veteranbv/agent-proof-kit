@@ -59,6 +59,10 @@ VENDOR_NOTICE_FILES: Tuple[str, ...] = (
     "THIRD_PARTY_NOTICES.md",
 )
 
+EXPECTED_VENDOR_MANIFEST_FILES: Tuple[str, ...] = tuple(
+    sorted((*VENDOR_FILES, *VENDOR_NOTICE_FILES))
+)
+
 SKILL_LAYERS: Dict[str, Tuple[str, ...]] = {
     "tla": (
         "state-machine-audit",
@@ -117,6 +121,7 @@ DEMO_EXAMPLES: Tuple[str, ...] = (
 
 AGENTS_BEGIN_MARKER = "<!-- agent-proof-kit:begin -->"
 AGENTS_END_MARKER = "<!-- agent-proof-kit:end -->"
+AGENTS_LAYERS_RE = re.compile(r"<!--\s*agent-proof-kit:layers=([a-z,]+)\s*-->")
 LEGACY_AGENTS_BEGIN_MARKER = "<!-- tla-agent-kit:begin -->"
 LEGACY_AGENTS_END_MARKER = "<!-- tla-agent-kit:end -->"
 
@@ -156,17 +161,26 @@ def _skills_for_layers(layers: Sequence[str]) -> Tuple[str, ...]:
     return tuple(ordered)
 
 
-def _render_agents_guidance_block(layers: Sequence[str]) -> str:
-    skills = _skills_for_layers(layers)
+def _render_agents_guidance_block(
+    layers: Sequence[str],
+    installed_skills: Optional[Sequence[str]] = None,
+) -> str:
+    ordered_layers = tuple(layer for layer in ALL_LAYERS if layer in layers)
+    skills = (
+        _skills_for_layers(ordered_layers)
+        if installed_skills is None
+        else tuple(name for name in SKILL_NAMES if name in set(installed_skills))
+    )
     lines: List[str] = [
         AGENTS_BEGIN_MARKER,
+        f"<!-- agent-proof-kit:layers={','.join(ordered_layers)} -->",
         "## Verification Standards (agent-proof-kit)",
         "",
         "Route verification work by failure mode and prove every new check fails",
         "on a real bug or 1-line mutant before merging:",
         "",
     ]
-    if "tla" in layers:
+    if "tla" in ordered_layers:
         lines.extend(
             [
                 "- **State, concurrency, locks, retries, or signal lifecycles (TLA+):**",
@@ -181,7 +195,7 @@ def _render_agents_guidance_block(layers: Sequence[str]) -> str:
                 "    `file:line` anchors (for example `\\* src/lock.py:42`) so squash-merges stay green.",
             ]
         )
-    if "pbt" in layers:
+    if "pbt" in ordered_layers:
         lines.extend(
             [
                 "- **Parsers, serializers, redactors, validators, merge logic, or policy evaluators (PBT):**",
@@ -189,7 +203,7 @@ def _render_agents_guidance_block(layers: Sequence[str]) -> str:
                 "  pin shrunk counterexamples permanently, and prove each property kills a 1-line mutant.",
             ]
         )
-    if "verify" in layers:
+    if "verify" in ordered_layers:
         lines.extend(
             [
                 "- **User-facing CLI, API, daemon, or UI behavior (Empirical):**",
@@ -197,7 +211,7 @@ def _render_agents_guidance_block(layers: Sequence[str]) -> str:
                 "  project-local `.agents/skills/verify-<app>/` feature map with real-code proof artifacts.",
             ]
         )
-    if "guardrails" in layers:
+    if "guardrails" in ordered_layers:
         lines.extend(
             [
                 "- **Repeated mistakes (2+ occurrences) and risky diffs (Guardrails):**",
@@ -205,15 +219,60 @@ def _render_agents_guidance_block(layers: Sequence[str]) -> str:
                 "  and `blast-radius` to prove the core safety assumption by running real code.",
             ]
         )
-    lines.append(
-        "- Installed skills (`"
-        + ", ".join(layers)
-        + "`): "
-        + ", ".join(f"`{name}`" for name in skills)
-        + "."
-    )
+    if skills:
+        lines.append(
+            "- Installed skills (`"
+            + ", ".join(ordered_layers)
+            + "`): "
+            + ", ".join(f"`{name}`" for name in skills)
+            + "."
+        )
+    else:
+        lines.append(
+            "- Skill bundles: none installed in this repo (invoke global skills or re-run `init` without `--no-skills`)."
+        )
     lines.append(AGENTS_END_MARKER)
     return "\n".join(lines) + "\n"
+
+
+def _detect_existing_layers_and_skills(
+    target_repo: Path,
+) -> Tuple[Set[str], Set[str]]:
+    """Inspect target_repo for previously installed agent-proof-kit layers and skills."""
+    found_layers: Set[str] = set()
+    found_skills: Set[str] = set()
+
+    if (target_repo / "tools" / "tla" / ".vendor-manifest.json").is_file() or (
+        target_repo / "tools" / "tla" / "kit.py"
+    ).is_file():
+        found_layers.add("tla")
+
+    for skill_root in (
+        target_repo / ".agents" / "skills",
+        target_repo / ".claude" / "skills",
+        target_repo / ".cursor" / "skills",
+    ):
+        if not skill_root.is_dir():
+            continue
+        for layer, layer_skills in SKILL_LAYERS.items():
+            for skill_name in layer_skills:
+                if (skill_root / skill_name / "SKILL.md").is_file():
+                    found_layers.add(layer)
+                    found_skills.add(skill_name)
+
+    agents_path = target_repo / "AGENTS.md"
+    if agents_path.is_file():
+        text = agents_path.read_text(encoding="utf-8", errors="replace")
+        m_layers = AGENTS_LAYERS_RE.search(text)
+        if m_layers:
+            for tok in m_layers.group(1).split(","):
+                tok_clean = tok.strip().lower()
+                if tok_clean in SKILL_LAYERS:
+                    found_layers.add(tok_clean)
+        elif LEGACY_AGENTS_BEGIN_MARKER in text:
+            found_layers.add("tla")
+
+    return found_layers, found_skills
 
 
 AGENTS_GUIDANCE_BLOCK = _render_agents_guidance_block(ALL_LAYERS)
@@ -352,7 +411,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     }
     if not backend_ok and not args.fetch:
         payload["hint"] = (
-            "Run 'proof-kit fetch-tlc' or 'proof-kit doctor --fetch' to download "
+            "Run 'python3 -I tools/tla/kit.py fetch-tlc' or "
+            "'python3 -I tools/tla/kit.py doctor --fetch' to download "
             "and verify the pinned tla2tools.jar."
         )
 
@@ -495,6 +555,188 @@ def _run_test_cmd(cmd: Sequence[str], cwd: Path, timeout: int = 120) -> Dict[str
     }
 
 
+_UNITTEST_RAN_RE = re.compile(r"^Ran\s+(\d+)\s+tests?\s+in\b", re.MULTILINE)
+_UNITTEST_VERBOSE_RE = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_]*)\s+\([^)]+\)(?:\n[^\n]+)?\s+\.\.\.\s+(ok|FAIL|ERROR|skipped\b.*)$",
+    re.MULTILINE,
+)
+_UNITTEST_DETAIL_RE = re.compile(
+    r"^(FAIL|ERROR):\s+([A-Za-z_][A-Za-z0-9_]*)\s+\(", re.MULTILINE
+)
+_UNITTEST_FAILED_SUMMARY_RE = re.compile(r"^FAILED\s+\(([^)]+)\)", re.MULTILINE)
+_UNITTEST_OK_SUMMARY_RE = re.compile(r"^OK(?:\s+\(([^)]+)\))?$", re.MULTILINE)
+_TAP_CASE_RE = re.compile(r"^(ok|not ok)\s+\d+\s+-\s+(.+?)\s*$", re.MULTILINE)
+_TAP_STAT_RE = re.compile(
+    r"^#\s+(tests|pass|fail|cancelled|skipped)\s+(\d+)\s*$", re.MULTILINE
+)
+_NODE_FATAL_ERR_RE = re.compile(
+    r"\b(SyntaxError|ERR_MODULE_NOT_FOUND|ERR_INVALID_MODULE_SPECIFIER)\b"
+)
+
+
+def _parse_test_results(
+    runner: Optional[str], test_res: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Parse structured test runner output so syntax/import errors never count as assertion failures."""
+    combined = "\n".join(
+        part
+        for part in (
+            str(test_res.get("stdout") or ""),
+            str(test_res.get("stderr") or ""),
+        )
+        if part
+    )
+    executed: Set[str] = set()
+    failed: Set[str] = set()
+    errored: Set[str] = set()
+    ran_count = 0
+    failures = 0
+    errors = 0
+    skipped = 0
+    parse_ok = False
+
+    if runner == "unittest":
+        m_ran = _UNITTEST_RAN_RE.search(combined)
+        if m_ran:
+            ran_count = int(m_ran.group(1))
+            parse_ok = True
+        for m in _UNITTEST_VERBOSE_RE.finditer(combined):
+            name, outcome = m.group(1), m.group(2)
+            executed.add(name)
+            if outcome == "FAIL":
+                failed.add(name)
+            elif outcome == "ERROR":
+                errored.add(name)
+        for m in _UNITTEST_DETAIL_RE.finditer(combined):
+            kind_tok, name = m.group(1), m.group(2)
+            executed.add(name)
+            if kind_tok == "FAIL":
+                failed.add(name)
+            else:
+                errored.add(name)
+        m_fail = _UNITTEST_FAILED_SUMMARY_RE.search(combined)
+        if m_fail:
+            parse_ok = True
+            for part in m_fail.group(1).split(","):
+                key, _, val = part.strip().partition("=")
+                if val.strip().isdigit():
+                    num = int(val.strip())
+                    if key.strip() == "failures":
+                        failures = num
+                    elif key.strip() == "errors":
+                        errors = num
+                    elif key.strip() == "skipped":
+                        skipped = num
+        else:
+            m_ok = _UNITTEST_OK_SUMMARY_RE.search(combined)
+            if m_ok and m_ok.group(1):
+                for part in m_ok.group(1).split(","):
+                    key, _, val = part.strip().partition("=")
+                    if key.strip() == "skipped" and val.strip().isdigit():
+                        skipped = int(val.strip())
+        if "SyntaxError" in combined or "IndentationError" in combined:
+            errors = max(errors, 1)
+    elif runner == "node-test":
+        stats: Dict[str, int] = {}
+        for m in _TAP_STAT_RE.finditer(combined):
+            stats[m.group(1)] = int(m.group(2))
+        if "tests" in stats:
+            parse_ok = True
+            ran_count = stats["tests"]
+            failures = stats.get("fail", 0)
+            skipped = stats.get("skipped", 0)
+            errors = stats.get("cancelled", 0)
+        for m in _TAP_CASE_RE.finditer(combined):
+            status_tok, name = m.group(1), m.group(2).strip()
+            executed.add(name)
+            if status_tok == "not ok":
+                failed.add(name)
+        if _NODE_FATAL_ERR_RE.search(combined):
+            errors = max(errors, 1)
+    else:
+        parse_ok = True
+
+    return {
+        "runner": runner,
+        "parse_ok": parse_ok,
+        "ran_count": ran_count,
+        "failures": failures,
+        "errors": errors,
+        "skipped": skipped,
+        "executed_tests": sorted(executed),
+        "failed_tests": sorted(failed),
+        "errored_tests": sorted(errored),
+        "combined": combined.strip(),
+    }
+
+
+def _validate_baseline_test(
+    runner: Optional[str],
+    test_res: Dict[str, Any],
+    required_tests: Sequence[str],
+) -> Tuple[bool, List[str], Dict[str, Any]]:
+    parsed = _parse_test_results(runner, test_res)
+    issues: List[str] = []
+    if test_res.get("returncode") != 0:
+        issues.append(f"baseline test_cmd exited {test_res.get('returncode')}")
+    if runner in ("unittest", "node-test"):
+        if not parsed["parse_ok"] or parsed["ran_count"] <= 0:
+            issues.append(f"baseline {runner} output did not report > 0 executed tests")
+        if parsed["errors"] > 0 or parsed["failures"] > 0:
+            issues.append(
+                f"baseline {runner} reported failures={parsed['failures']} errors={parsed['errors']}"
+            )
+        if parsed["skipped"] > 0:
+            issues.append(
+                f"baseline {runner} unexpectedly skipped {parsed['skipped']} test(s)"
+            )
+        executed_set = set(parsed["executed_tests"])
+        for req in required_tests:
+            if req not in executed_set:
+                issues.append(
+                    f"required baseline test {req!r} was not executed by {runner}"
+                )
+    return len(issues) == 0, issues, parsed
+
+
+def _validate_mutant_test(
+    runner: Optional[str],
+    test_res: Dict[str, Any],
+    expected_failed_tests: Sequence[str],
+) -> Tuple[List[str], Dict[str, Any]]:
+    parsed = _parse_test_results(runner, test_res)
+    issues: List[str] = []
+    if test_res.get("returncode") == 0:
+        issues.append(
+            "mutated code unexpectedly passed test_cmd (expected assertion failure)"
+        )
+        return issues, parsed
+    if runner in ("unittest", "node-test"):
+        if not parsed["parse_ok"] or parsed["ran_count"] <= 0:
+            issues.append(
+                f"mutated {runner} run did not produce valid test execution output "
+                "(syntax/import/runner error cannot count as CAUGHT)"
+            )
+        if parsed["errors"] > 0 or parsed["errored_tests"]:
+            issues.append(
+                f"mutated {runner} run had test error(s) "
+                f"(errors={parsed['errors']}, errored={parsed['errored_tests']}); "
+                "syntax/import/runtime errors cannot count as CAUGHT"
+            )
+        if parsed["failures"] <= 0:
+            issues.append(
+                f"mutated {runner} run reported 0 assertion failures (failures=0)"
+            )
+        failed_set = set(parsed["failed_tests"])
+        for exp in expected_failed_tests:
+            if exp not in failed_set:
+                issues.append(
+                    f"expected failing test {exp!r} did not fail on mutant "
+                    f"(observed failed_tests={parsed['failed_tests']})"
+                )
+    return issues, parsed
+
+
 def _copy_example_tree(src: Path, dst: Path) -> None:
     shutil.copytree(
         src,
@@ -561,6 +803,25 @@ def _run_single_demo(
     cfg_rel = manifest.get("cfg")
     view_rel = manifest.get("view")
     mutations = manifest.get("mutations")
+    raw_runner = manifest.get("test_runner")
+    test_runner: Optional[str] = (
+        str(raw_runner).strip().lower()
+        if isinstance(raw_runner, str) and raw_runner.strip()
+        else None
+    )
+    raw_req_baseline = manifest.get("required_baseline_tests") or []
+    if not isinstance(raw_req_baseline, list) or not all(
+        isinstance(t, str) and t.strip() for t in raw_req_baseline
+    ):
+        return (
+            {
+                "example": example_name,
+                "status": "error",
+                "error": f"{mutations_path} 'required_baseline_tests' must be a list of strings.",
+            },
+            1,
+        )
+    required_baseline_tests: List[str] = list(raw_req_baseline)
     if kind == "tla" and (
         not isinstance(spec_rel, str) or not isinstance(cfg_rel, str)
     ):
@@ -596,7 +857,11 @@ def _run_single_demo(
             orig_dir = work_root / "original"
             _copy_example_tree(example_dir, orig_dir)
             baseline_test = _run_test_cmd(test_cmd, orig_dir)
-            baseline_test_ok = baseline_test["returncode"] == 0
+            baseline_test_ok, baseline_issues, baseline_parsed = (
+                _validate_baseline_test(
+                    test_runner, baseline_test, required_baseline_tests
+                )
+            )
             if not baseline_test_ok:
                 exit_code = 2
 
@@ -611,6 +876,13 @@ def _run_single_demo(
                     raise RuntimeError(
                         f"PBT mutation {mut_id!r} must define a non-empty 'code_edits' list."
                     )
+                raw_expected_failed = mut.get("expected_failed_tests") or []
+                if not isinstance(raw_expected_failed, list) or not all(
+                    isinstance(t, str) and t.strip() for t in raw_expected_failed
+                ):
+                    raise RuntimeError(
+                        f"PBT mutation {mut_id!r} 'expected_failed_tests' must be a string list."
+                    )
                 mut_dir = (
                     work_root
                     / f"mutation-{idx + 1}-{re.sub(r'[^A-Za-z0-9_.-]+', '_', mut_id)}"
@@ -618,34 +890,27 @@ def _run_single_demo(
                 _copy_example_tree(example_dir, mut_dir)
                 _apply_exact_edits(mut_dir, code_edits)
                 mut_test = _run_test_cmd(test_cmd, mut_dir)
-                pbt_checks: List[str] = []
                 if mut_test["returncode"] is None:
                     raise RuntimeError(
                         f"Test command failed to execute for mutation {mut_id!r}: "
                         f"{mut_test['error']}"
                     )
-                if mut_test["returncode"] == 0:
-                    pbt_checks.append(
-                        "mutated code unexpectedly passed property tests (expected non-zero exit)"
-                    )
+                pbt_checks, mut_parsed = _validate_mutant_test(
+                    test_runner, mut_test, raw_expected_failed
+                )
                 mut_ok = len(pbt_checks) == 0
                 if not mut_ok:
                     exit_code = 2
-                combined_output = "\n".join(
-                    part
-                    for part in (
-                        str(mut_test.get("stdout") or "").strip(),
-                        str(mut_test.get("stderr") or "").strip(),
-                    )
-                    if part
-                )
                 pbt_mutations.append(
                     {
                         "id": mut_id,
                         "description": mut_desc,
                         "ok": mut_ok,
                         "test_returncode": mut_test["returncode"],
-                        "output": combined_output,
+                        "test_failures": mut_parsed["failures"],
+                        "test_errors": mut_parsed["errors"],
+                        "failed_tests": mut_parsed["failed_tests"],
+                        "output": mut_parsed["combined"],
                         "failures": pbt_checks,
                     }
                 )
@@ -657,6 +922,9 @@ def _run_single_demo(
                 "baseline": {
                     "test_ok": baseline_test_ok,
                     "test_returncode": baseline_test["returncode"],
+                    "ran_count": baseline_parsed["ran_count"],
+                    "executed_tests": baseline_parsed["executed_tests"],
+                    "failures": baseline_issues,
                 },
                 "mutations": pbt_mutations,
             }
@@ -698,7 +966,9 @@ def _run_single_demo(
             and len(baseline_tlc.get("dead_actions") or []) == 0
         )
         baseline_test = _run_test_cmd(test_cmd, orig_dir)
-        baseline_test_ok = baseline_test["returncode"] == 0
+        baseline_test_ok, baseline_test_issues, baseline_test_parsed = (
+            _validate_baseline_test(test_runner, baseline_test, required_baseline_tests)
+        )
 
         if not baseline_tlc_ok or not baseline_test_ok:
             exit_code = 2
@@ -798,15 +1068,22 @@ def _run_single_demo(
                     )
             if not chart_summary.get("chart_written"):
                 checks.append("statechart did not emit chart.mmd for broken model")
+            raw_expected_failed = mut.get("expected_failed_tests") or []
+            if not isinstance(raw_expected_failed, list) or not all(
+                isinstance(t, str) and t.strip() for t in raw_expected_failed
+            ):
+                raise RuntimeError(
+                    f"Mutation {mut_id!r} 'expected_failed_tests' must be a string list."
+                )
             if mut_test["returncode"] is None:
                 raise RuntimeError(
                     f"Test command failed to execute for mutation {mut_id!r}: "
                     f"{mut_test['error']}"
                 )
-            if mut_test["returncode"] == 0:
-                checks.append(
-                    "mutated code unexpectedly passed test_cmd (expected non-zero exit)"
-                )
+            test_mut_issues, mut_test_parsed = _validate_mutant_test(
+                test_runner, mut_test, raw_expected_failed
+            )
+            checks.extend(test_mut_issues)
 
             mut_ok = len(checks) == 0
             if not mut_ok:
@@ -827,6 +1104,9 @@ def _run_single_demo(
                     "chart_mode": chart_summary.get("chart_mode"),
                     "mermaid": chart_mmd,
                     "test_returncode": mut_test["returncode"],
+                    "test_failures": mut_test_parsed["failures"],
+                    "test_errors": mut_test_parsed["errors"],
+                    "failed_tests": mut_test_parsed["failed_tests"],
                     "failures": checks,
                 }
             )
@@ -844,6 +1124,8 @@ def _run_single_demo(
                 "dead_actions": baseline_tlc.get("dead_actions") or [],
                 "test_ok": baseline_test_ok,
                 "test_returncode": baseline_test["returncode"],
+                "ran_count": baseline_test_parsed["ran_count"],
+                "test_failures": baseline_test_issues,
             },
             "mutations": mutation_reports,
         }
@@ -923,7 +1205,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
                             for prefix in (
                                 "FAIL:",
                                 "AssertionError:",
-                                "Minimal counterexample:",
+                                "Shrunk counterexample:",
                                 "Output:",
                                 "Violation:",
                             )
@@ -1116,10 +1398,12 @@ def cmd_install_skills(args: argparse.Namespace) -> int:
 
 
 def _plan_agents_md_update(
-    agents_path: Path, layers: Sequence[str] = ALL_LAYERS
+    agents_path: Path,
+    layers: Sequence[str] = ALL_LAYERS,
+    installed_skills: Optional[Sequence[str]] = None,
 ) -> Tuple[str, str]:
     """Compute new AGENTS.md content and action ('create'|'append'|'update'|'unchanged')."""
-    block = _render_agents_guidance_block(layers)
+    block = _render_agents_guidance_block(layers, installed_skills=installed_skills)
     if not agents_path.exists():
         return block, "create"
     existing = agents_path.read_text(encoding="utf-8")
@@ -1245,8 +1529,27 @@ def cmd_init(args: argparse.Namespace) -> int:
                     conflicts.append(str(dst))
 
     agents_path = target_repo / "AGENTS.md"
+    existing_layers, existing_skills = _detect_existing_layers_and_skills(target_repo)
+    replace_layers = bool(getattr(args, "replace", False))
+    if replace_layers:
+        effective_layers = tuple(layers)
+        effective_skills: Tuple[str, ...] = (
+            () if args.no_skills else tuple(selected_skills)
+        )
+    else:
+        merged_layer_set = set(layers) | existing_layers
+        effective_layers = tuple(
+            layer for layer in ALL_LAYERS if layer in merged_layer_set
+        )
+        merged_skill_set = set(existing_skills)
+        if not args.no_skills:
+            merged_skill_set |= set(selected_skills)
+        effective_skills = tuple(s for s in SKILL_NAMES if s in merged_skill_set)
+
     try:
-        new_agents_text, agents_action = _plan_agents_md_update(agents_path, layers)
+        new_agents_text, agents_action = _plan_agents_md_update(
+            agents_path, effective_layers, installed_skills=effective_skills
+        )
     except RuntimeError as exc:
         if args.json:
             print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
@@ -1325,22 +1628,36 @@ def cmd_init(args: argparse.Namespace) -> int:
     if agents_action != "unchanged":
         _atomic_write_text(agents_path, new_agents_text)
 
+    has_tla_specs = any(
+        p.is_file() and ".git" not in p.parts for p in target_repo.rglob("*.tla")
+    )
+    next_steps: List[str] = []
+    if include_tla and not has_tla_specs:
+        next_steps.append(
+            "No .tla specs found yet: .github/workflows/tla.yml fails closed until you "
+            "add your first .tla/.cfg pair, run 'python3 -I tools/tla/kit.py lock', and "
+            "commit tla.lock.json (or omit TLA+ with '--with pbt,verify,guardrails --replace')."
+        )
+
     payload = {
         "status": "ok",
         "target_repo": str(target_repo),
         "layers": list(layers),
+        "effective_layers": list(effective_layers),
         "vendored_dir": str(dest_tla_dir) if include_tla else None,
         "manifest": str(manifest_path) if manifest_path is not None else None,
         "vendored_files": manifest_files,
         "workflow": workflow_written,
         "skills": installed_skills,
         "agents_md": {"path": str(agents_path), "action": agents_action},
+        "next_steps": next_steps,
     }
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
         print(
-            f"Initialized agent-proof-kit in {target_repo} (layers={','.join(layers)})"
+            f"Initialized agent-proof-kit in {target_repo} "
+            f"(requested={','.join(layers)}, active={','.join(effective_layers)})"
         )
         if include_tla:
             print(f"  vendored tools: {dest_tla_dir} ({len(manifest_files)} files)")
@@ -1350,6 +1667,8 @@ def cmd_init(args: argparse.Namespace) -> int:
         if installed_skills:
             print(f"  skills installed: {len(installed_skills)} (host={args.host})")
         print(f"  AGENTS.md: {agents_action} ({agents_path})")
+        for step in next_steps:
+            print(f"  next step: {step}")
     return 0
 
 
@@ -1498,12 +1817,17 @@ def cmd_lock(args: argparse.Namespace) -> int:
             payload = {
                 "status": "missing",
                 "lock_file": str(lock_path),
-                "diffs": [f"{lock_path.name} does not exist; run 'proof-kit lock'."],
+                "diffs": [
+                    f"{lock_path.name} does not exist; run 'python3 -I tools/tla/kit.py lock'."
+                ],
             }
             if args.json:
                 print(json.dumps(payload, indent=2))
             else:
-                print(f"[FAIL] {lock_path.name} does not exist; run 'proof-kit lock'.")
+                print(
+                    f"[FAIL] {lock_path.name} does not exist; "
+                    "run 'python3 -I tools/tla/kit.py lock'."
+                )
             return 2
 
         diffs = _diff_lock_dicts(computed, existing_data)
@@ -1750,11 +2074,49 @@ def reconcile_lock(
     return report, (2 if findings else 0)
 
 
+def _find_untracked_tla_files(repo: Path, excludes: Sequence[str]) -> List[str]:
+    """Return untracked, non-ignored .tla/.cfg files in repo so verify never silently skips them."""
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "-z",
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if proc.returncode != 0:
+        return []
+    found: List[str] = []
+    for raw in proc.stdout.split("\0"):
+        if not raw:
+            continue
+        rel = run_tlc._normalize_rel_posix(raw)
+        if not (rel.endswith(".tla") or rel.endswith(".cfg")):
+            continue
+        if run_tlc._matches_exclude(rel, excludes):
+            continue
+        found.append(rel)
+    return sorted(found)
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     repo = args.repo.resolve()
     lock_path = repo / "tla.lock.json"
     excludes = args.exclude or []
     out_format = "json" if args.json else args.format
+    untracked_tla = _find_untracked_tla_files(repo, excludes)
+    untracked_code = 2 if untracked_tla else 0
 
     helper_modules: List[str] = []
     if lock_path.is_file():
@@ -1803,7 +2165,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
             require_lock=require_lock,
         )
 
-    codes = [drift_code, tlc_code, lock_code]
+    codes = [drift_code, tlc_code, lock_code, untracked_code]
     if 1 in codes:
         overall_code = 1
         overall_status = "error"
@@ -1820,6 +2182,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         "drift": drift_payload if not args.skip_drift else {"status": "skipped"},
         "tlc": tlc_payload,
         "lock": lock_payload,
+        "untracked_tla_files": untracked_tla,
     }
 
     if out_format == "json":
@@ -1839,6 +2202,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
             print(f"  - {item}")
         if lock_payload.get("error"):
             print(f"  error: {lock_payload['error']}")
+        if untracked_tla:
+            print("--- Untracked TLA+ files (fail closed) ---")
+            for rel in untracked_tla:
+                print(f"  - {rel} (stage with 'git add' or remove before verify)")
     return overall_code
 
 
@@ -1850,6 +2217,8 @@ def cmd_verify_vendor(args: argparse.Namespace) -> int:
     verified: List[str] = []
 
     if manifest_path.is_file():
+        # Adopter mode: validate full required vendored file set against .vendor-manifest.json
+        # without colliding with any unrelated skills/ directory in the adopter repository.
         checks_performed += 1
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -1868,6 +2237,26 @@ def cmd_verify_vendor(args: argparse.Namespace) -> int:
             else:
                 print(f"error: {msg}", file=sys.stderr)
             return 1
+
+        present_keys = {str(k) for k in files_map.keys()}
+        for required_fname in EXPECTED_VENDOR_MANIFEST_FILES:
+            if required_fname not in present_keys:
+                mismatches.append(
+                    {
+                        "kind": "manifest",
+                        "path": f"tools/tla/{required_fname}",
+                        "reason": "required vendored file missing from .vendor-manifest.json",
+                    }
+                )
+        for extra_fname in sorted(present_keys - set(EXPECTED_VENDOR_MANIFEST_FILES)):
+            mismatches.append(
+                {
+                    "kind": "manifest",
+                    "path": f"tools/tla/{extra_fname}",
+                    "reason": "unexpected file entry in .vendor-manifest.json",
+                }
+            )
+
         for fname, expected_sha in sorted(files_map.items()):
             target = repo / "tools" / "tla" / str(fname)
             if not target.is_file():
@@ -1895,64 +2284,64 @@ def cmd_verify_vendor(args: argparse.Namespace) -> int:
                 )
             else:
                 verified.append(f"tools/tla/{fname}")
+    else:
+        # Kit source-tree mode: verify canonical tools/tla/ copies in skills/ and workflow template.
+        if (repo / "skills").is_dir() and (repo / "tools" / "tla").is_dir():
+            checks_performed += 1
+            for src_rel, dst_rel in SKILL_SYNC_PAIRS:
+                src_path = repo / src_rel
+                dst_path = repo / dst_rel
+                if not src_path.is_file():
+                    mismatches.append(
+                        {
+                            "kind": "skill_sync",
+                            "path": src_rel,
+                            "reason": "canonical source file missing",
+                        }
+                    )
+                    continue
+                if not dst_path.is_file():
+                    mismatches.append(
+                        {
+                            "kind": "skill_sync",
+                            "path": dst_rel,
+                            "reason": f"vendored copy missing (canonical: {src_rel})",
+                        }
+                    )
+                    continue
+                if src_path.read_bytes() != dst_path.read_bytes():
+                    mismatches.append(
+                        {
+                            "kind": "skill_sync",
+                            "path": dst_rel,
+                            "reason": f"differs from canonical {src_rel}",
+                        }
+                    )
+                else:
+                    verified.append(dst_rel)
 
-    # Kit-repo self-consistency checks when skills/ or templates/workflows/tla.yml exist.
-    if (repo / "skills").is_dir() and (repo / "tools" / "tla").is_dir():
-        checks_performed += 1
-        for src_rel, dst_rel in SKILL_SYNC_PAIRS:
-            src_path = repo / src_rel
-            dst_path = repo / dst_rel
-            if not src_path.is_file():
+        template_wf = repo / "templates" / "workflows" / "tla.yml"
+        live_wf = repo / ".github" / "workflows" / "tla.yml"
+        if template_wf.is_file():
+            checks_performed += 1
+            if not live_wf.is_file():
                 mismatches.append(
                     {
-                        "kind": "skill_sync",
-                        "path": src_rel,
-                        "reason": "canonical source file missing",
+                        "kind": "workflow_sync",
+                        "path": ".github/workflows/tla.yml",
+                        "reason": "missing workflow copy matching templates/workflows/tla.yml",
                     }
                 )
-                continue
-            if not dst_path.is_file():
+            elif template_wf.read_bytes() != live_wf.read_bytes():
                 mismatches.append(
                     {
-                        "kind": "skill_sync",
-                        "path": dst_rel,
-                        "reason": f"vendored copy missing (canonical: {src_rel})",
-                    }
-                )
-                continue
-            if src_path.read_bytes() != dst_path.read_bytes():
-                mismatches.append(
-                    {
-                        "kind": "skill_sync",
-                        "path": dst_rel,
-                        "reason": f"differs from canonical {src_rel}",
+                        "kind": "workflow_sync",
+                        "path": ".github/workflows/tla.yml",
+                        "reason": "differs from templates/workflows/tla.yml",
                     }
                 )
             else:
-                verified.append(dst_rel)
-
-    template_wf = repo / "templates" / "workflows" / "tla.yml"
-    live_wf = repo / ".github" / "workflows" / "tla.yml"
-    if template_wf.is_file():
-        checks_performed += 1
-        if not live_wf.is_file():
-            mismatches.append(
-                {
-                    "kind": "workflow_sync",
-                    "path": ".github/workflows/tla.yml",
-                    "reason": "missing workflow copy matching templates/workflows/tla.yml",
-                }
-            )
-        elif template_wf.read_bytes() != live_wf.read_bytes():
-            mismatches.append(
-                {
-                    "kind": "workflow_sync",
-                    "path": ".github/workflows/tla.yml",
-                    "reason": "differs from templates/workflows/tla.yml",
-                }
-            )
-        else:
-            verified.append(".github/workflows/tla.yml")
+                verified.append(".github/workflows/tla.yml")
 
     if checks_performed == 0:
         msg = f"No .vendor-manifest.json or kit vendored paths found in {repo}."
@@ -2114,6 +2503,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--force", action="store_true", help="Overwrite existing files."
     )
     p_init.add_argument(
+        "--replace",
+        action="store_true",
+        help="Replace managed AGENTS.md layers with only --with instead of merging existing layers.",
+    )
+    p_init.add_argument(
         "--no-workflow",
         action="store_true",
         help="Skip copying .github/workflows/tla.yml.",
@@ -2223,12 +2617,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument(
         "--skip-drift", action="store_true", help="Skip check_spec_drift stage."
     )
-    p_verify.add_argument(
+    lock_group = p_verify.add_mutually_exclusive_group()
+    lock_group.add_argument(
         "--require-lock",
         action="store_true",
         help="Require tla.lock.json (default; retained for explicit CI invocations).",
     )
-    p_verify.add_argument(
+    lock_group.add_argument(
         "--allow-missing-lock",
         action="store_true",
         help="Allow verify to proceed when tla.lock.json is absent.",
