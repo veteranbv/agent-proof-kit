@@ -9,6 +9,12 @@ stdlib-only Python runner, hardened GitHub Actions workflows, starter templates,
 and nine portable agent skills so agents verify work by failure mode and prove
 every check fails on a real bug before merging.
 
+This kit grew out of a personal need hardening my own homelab and agentic
+automation across 19 repositories. I wrote up the full story, the real bugs
+caught behind green tests and AI code review, and how these layers fit together
+on my blog at
+[homelab.codes](https://homelab.codes/blog/2026-12-22-implicit-state-machines-tla-plus-homelab).
+
 [**Try it in 60 seconds**](#try-it-in-60-seconds) ·
 [Four proof layers](#four-proof-layers) ·
 [Adopt in 5 minutes](#adopt-in-5-minutes) ·
@@ -223,21 +229,39 @@ Full contract in [docs/semantics.md](docs/semantics.md).
 See [docs/agents.md](docs/agents.md) for what is CI-verified versus manually
 tested across agent clients.
 
-## Attribution and License
+## Origin, Thanks, and License
 
 MIT licensed; see [LICENSE](LICENSE).
 
-Thanks to Lauren Tan and
-[`cursor/plugins/pstack`](https://github.com/cursor/plugins/tree/main/pstack)
-(MIT License), from which `statechart`, `create-formal-verification-skill`,
-`maintain-formal-verification-skill`, `create-verification-skill`,
-`maintain-verification-skill`, `correct`, `blast-radius`, and selected
-`state-machine-audit` principles were adapted. `property-based-testing`, the
-stdlib-only TLA+/PBT runner (`tools/tla/`), examples, and workflow templates
-are original MIT-licensed work in `agent-proof-kit`. Thanks to the
-[TLA+ project](https://github.com/tlaplus/tlaplus) for TLC (`tla2tools.jar`,
-MIT License, downloaded at runtime with SHA-256 verification and never
-redistributed here).
+This repository started as a practical solution to a real problem in my own
+homelab, and I packaged it up so anyone can start from a clean, working baseline
+in minutes instead of stitching every piece together from scratch. Read the full
+write-up on
+[homelab.codes](https://homelab.codes/blog/2026-12-22-implicit-state-machines-tla-plus-homelab).
+
+Huge thanks to the people whose work and voice made this possible:
+
+- **Tobi Lütke**, whose conversation on
+  [David Senra's podcast](https://www.davidsenra.com/episode/tobi-lutke-2)
+  sparked the whole implicit-state-machine and TLA+ journey.
+- **Lauren Tan (`@poteto`)**, for open-sourcing
+  [`cursor/plugins/pstack`](https://github.com/cursor/plugins/tree/main/pstack)
+  (MIT License) and writing plainly about spec drift, coverage, and codebase
+  gardening. The skills `statechart`, `create-formal-verification-skill`,
+  `maintain-formal-verification-skill`, `create-verification-skill`,
+  `maintain-verification-skill`, `correct`, `blast-radius`, and selected
+  `state-machine-audit` principles were adapted from `pstack`.
+- **`@azolotov`** and **`@mbriggs`**, whose notes on
+  [running TLA+ as an agent skill](https://x.com/azolotov/status/2126927197219004600)
+  and [mining past bugs for properties](https://x.com/mbriggs/status/2118037305831362613)
+  directly shaped how this workflow runs.
+- **The [TLA+ project](https://github.com/tlaplus/tlaplus)** for TLC
+  (`tla2tools.jar`, MIT License, downloaded at runtime with SHA-256 verification
+  and never redistributed here).
+
+`property-based-testing`, the stdlib-only TLA+/PBT runner (`tools/tla/`),
+runnable examples, and starter templates are original MIT-licensed work in
+`agent-proof-kit`.
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md),
 [SECURITY.md](SECURITY.md), and [CHANGELOG.md](CHANGELOG.md).
