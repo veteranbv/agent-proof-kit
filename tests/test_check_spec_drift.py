@@ -300,6 +300,32 @@ class CheckSpecDriftTests(unittest.TestCase):
                 [b["ref"] for b in row["broken_anchors"]], ["deploy/Caddyfile:1"]
             )
 
+    def test_spec_edit_does_not_hide_an_anchor_into_a_deleted_folder(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-hidden-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "deploy").mkdir()
+            (repo / "deploy" / "Caddyfile").write_text("a\n", encoding="utf-8")
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            spec = repo / "App.tla"
+            text = (
+                "---- MODULE App ----\n\\* app.py:1\n\\* deploy/Caddyfile:1\n"
+                "Init == x = 0\n====\n"
+            )
+            spec.write_text(text, encoding="utf-8")
+            _commit_all(repo, "Add spec")
+            _git(repo, "checkout", "-b", "change")
+            _git(repo, "rm", "-r", "deploy")
+            spec.write_text(text.replace("x = 0", "x = 1"), encoding="utf-8")
+            _commit_all(repo, "Edit the spec and delete the folder")
+            for extra in ([], ["--pr-base", "main"]):
+                proc = _run_cli(["--repo", str(repo), "--strict", *extra])
+                self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                row = json.loads(proc.stdout)["specs"][0]
+                self.assertEqual(
+                    [b["ref"] for b in row["broken_anchors"]], ["deploy/Caddyfile:1"]
+                )
+
     def test_anchor_into_a_folder_added_after_the_pin_is_reported(self) -> None:
         with tempfile.TemporaryDirectory(prefix="tla-drift-newer-") as td:
             repo = Path(td)
@@ -326,7 +352,10 @@ class CheckSpecDriftTests(unittest.TestCase):
             repo = Path(td)
             _init_git_repo(repo)
             code, spec = repo / "app.py", repo / "App.tla"
-            text = '---- MODULE App ----\n\\* app.py:1\nInit == s = "a b"\n====\n'
+            text = (
+                '---- MODULE App ----\n\\* app.py:1 "c d"\n(* (* x *) "e f" *)\n'
+                '(* 5" wide *) Init == s = "a b" \\* 5" wide\n====\n'
+            )
             code.write_text("S = 'a b'\n", encoding="utf-8")
             spec.write_text(text, encoding="utf-8")
             _commit_all(repo, "Add spec")
@@ -334,6 +363,8 @@ class CheckSpecDriftTests(unittest.TestCase):
             code.write_text("S = 'ab'\n", encoding="utf-8")
             for new, expected in (
                 (text.replace('s = "a b"', 's  =  "a b"'), 2),
+                (text.replace('"c d"', '"cd"'), 2),
+                (text.replace('"e f"', '"ef"'), 2),
                 (text.replace('"a b"', '"ab"'), 0),
             ):
                 spec.write_text(new, encoding="utf-8")

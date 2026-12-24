@@ -54,7 +54,10 @@ INLINE_CODE_ANCHOR_RE = re.compile(
 # validated against git ls-files or sync commit history).
 COMMENT_PATH_RE = re.compile(rf"(?<![\w./\]-])({_SLASH_PATH})(?!:\d|[\w/\[.\-])")
 
-STRING_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"')
+# Outside a comment: a string, a line comment or the start of a block comment.
+SPEC_TOKEN_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"|\\\*[^\n]*|\(\*')
+# Inside a block comment, which can be nested.
+BLOCK_COMMENT_EDGE_RE = re.compile(r"\(\*|\*\)")
 
 GIT_TIMEOUT_SECONDS = 15
 
@@ -182,19 +185,39 @@ def _anchor_ref_label(raw_ref: str, start_line: int, end_line: Optional[int]) ->
     return f"{raw_ref}:{start_line}"
 
 
-def _is_image_reference(repo: Path, rel: str, tracked: Set[str], sync: str) -> bool:
+def _is_image_reference(repo: Path, rel: str) -> bool:
     """True for a name like library/node in library/node:20.
 
-    The last part has no extension, and the first folder is not in the repo,
-    neither now nor at the sync commit.
+    The last part has no extension, and no commit up to HEAD has touched the first
+    folder. A deleted folder stays in the history, so its anchors still count.
     """
     norm = _is_safe_rel(rel)
     if norm is None or "/" not in norm or "." in norm.rsplit("/", 1)[1]:
         return False
     top = norm.split("/", 1)[0]
-    if any(path.startswith(top + "/") for path in tracked):
-        return False
-    return not sync or _run_git(repo, ["cat-file", "-e", f"{sync}:{top}"])[0] != 0
+    rc, out, _ = _run_git(
+        repo, ["log", "-1", "--full-history", "--format=%H", "HEAD", "--", top]
+    )
+    return rc == 0 and not out.strip()
+
+
+def _spec_strings(text: str) -> List[str]:
+    """Return the string literals of a TLA+ module, without those in comments."""
+    found: List[str] = []
+    depth = pos = 0
+    while True:
+        pattern = BLOCK_COMMENT_EDGE_RE if depth else SPEC_TOKEN_RE
+        match = pattern.search(text, pos)
+        if match is None:
+            return found
+        pos = match.end()
+        token = match.group()
+        if token == "(*":
+            depth += 1
+        elif token == "*)":
+            depth -= 1
+        elif token.startswith('"'):
+            found.append(token)
 
 
 def _strings_changed(repo: Path, base: str, rel: str) -> bool:
@@ -202,7 +225,7 @@ def _strings_changed(repo: Path, base: str, rel: str) -> bool:
     found = []
     for commit in (base, "HEAD"):
         rc, text, _ = _run_git(repo, ["show", f"{commit}:{rel}"])
-        found.append(STRING_RE.findall(text) if rc == 0 else [])
+        found.append(_spec_strings(text) if rc == 0 else [])
     return found[0] != found[1]
 
 
@@ -420,13 +443,7 @@ def check_spec(
                 "diff_changed_files": [],
             }
 
-    anchors = [
-        a
-        for a in anchors
-        if not _is_image_reference(
-            repo_resolved, a[1], tracked_files, sync_commit or ""
-        )
-    ]
+    anchors = [a for a in anchors if not _is_image_reference(repo_resolved, a[1])]
     covered: Set[str] = set()
     broken: List[Dict[str, Any]] = []
     ambiguous: List[Dict[str, Any]] = []
