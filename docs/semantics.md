@@ -92,9 +92,9 @@ anchors. It reads line comments and block comments (`(* ... *)`) alike:
   escapes outside the repository root are rejected.
 - **Line range checks.** Every `file:line` and `file:start-end` anchor must
   point to an existing file and valid line numbers within that file.
-- **`@covers:` lines.** The first word after `@covers:` has to be a tracked file.
-  More paths can follow, separated by commas or spaces, and then ordinary text.
-  A path that does not exist is a broken anchor.
+- **`@covers:` lines.** One path, or more with commas between them, and then
+  ordinary text if you like. The first word, and the first word after a comma in
+  the list, has to be a tracked file. If it is not, that is a broken anchor.
 - **Main branch baseline.** For in-repo specs without `@sync-commit:`, drift is
   checked against the last Git commit that modified the `.tla` file. This keeps
   GitHub squash-merge commits green without hardcoded SHAs. Optional

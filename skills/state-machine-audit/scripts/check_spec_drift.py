@@ -230,18 +230,22 @@ def _scan_spec(text: str) -> Tuple[List[str], List[Tuple[int, str]]]:
             comments.append((match.start() + 2, token[2:]))
 
 
-def _covers_paths(value: str) -> List[str]:
+def _covers_paths(value: str, tracked: Set[str]) -> List[str]:
     """Return the paths of an @covers line.
 
-    The first word always counts, so a typo is reported. More paths can follow.
-    The first word that does not look like one starts an ordinary comment.
+    The first word and the first word after a comma always count, so a typo is
+    reported. Any other word counts if it is a tracked file or looks like a path.
+    The first one that does not starts an ordinary comment.
     """
+    if not value.strip(" ,"):
+        return [""]
     paths: List[str] = []
-    for word in re.split(r"[\s,]+", value):
-        path = re.split("[#:]", word, maxsplit=1)[0]
-        if paths and not LISTED_PATH_RE.fullmatch(path):
-            break
-        paths.append(path)
+    for item in value.split(","):
+        for index, word in enumerate(item.split()):
+            path = re.split("[#:]", word, maxsplit=1)[0]
+            if index and path not in tracked and not LISTED_PATH_RE.fullmatch(path):
+                return paths
+            paths.append(path)
     return paths
 
 
@@ -267,7 +271,7 @@ def _validate_line_range(
 
 
 def parse_spec_references(
-    spec_path: Path,
+    spec_path: Path, tracked: Set[str]
 ) -> Tuple[
     Optional[Tuple[int, str]],
     List[str],
@@ -291,7 +295,7 @@ def parse_spec_references(
     for lineno, comment in comment_lines:
         annotation = ANNOTATION_RE.match(comment)
         if annotation and annotation.group(1) == "covers":
-            covers.extend(_covers_paths(annotation.group(2)))
+            covers.extend(_covers_paths(annotation.group(2), tracked))
         elif annotation and sync_annotation is None:
             sync_annotation = (lineno, annotation.group(2))
             continue
@@ -325,6 +329,12 @@ def _history_ends_at(repo: Path, commit: str) -> bool:
         and shallow.is_file()
         and commit in shallow.read_text(encoding="utf-8").split()
     )
+
+
+def _is_tag(repo: Path, ref: str) -> bool:
+    """True if Git reads this name as a tag: v1, tags/v1 or refs/tags/v1."""
+    name = "refs/tags/" + re.sub(r"^(refs/)?tags/", "", ref)
+    return _run_git(repo, ["show-ref", "--verify", "-q", name])[0] == 0
 
 
 def _resolve_pr_merge_base(
@@ -412,7 +422,7 @@ def check_spec(
             }
 
     sync_annotation, explicit_covers, anchors, bare_paths = parse_spec_references(
-        spec_resolved
+        spec_resolved, tracked_files
     )
     sync_commit: Optional[str] = None
     sync_source = "explicit"
@@ -452,13 +462,8 @@ def check_spec(
             resolved_sha = out.strip()
             if rc != 0 or not re.fullmatch(r"[0-9a-fA-F]{40}", resolved_sha):
                 invalid_reason = "explicit @sync-commit not found in git history"
-            elif (
-                not resolved_sha.startswith(raw_sync.lower())
-                and _run_git(
-                    repo_resolved,
-                    ["show-ref", "--verify", "-q", f"refs/tags/{raw_sync}"],
-                )[0]
-                != 0
+            elif not resolved_sha.startswith(raw_sync.lower()) and not _is_tag(
+                repo_resolved, raw_sync
             ):
                 invalid_reason = (
                     "@sync-commit must be a commit hash or a tag; a branch or HEAD "
