@@ -2,6 +2,12 @@
 
 All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- `doctor` reports Java and `tla2tools.jar` apart. A failed download or a missing jar was shown as a Java failure, and without Java a cached jar was shown as not found. `doctor --json` has a new `java` object.
+
 ## [0.2.1] - 2026-12-24
 
 ### Changed

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
+import io
 import json
 import os
 import shutil
@@ -11,7 +13,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "tools" / "tla"
@@ -137,6 +140,77 @@ def _create_two_model_repo(repo: Path) -> None:
         encoding="utf-8",
     )
     _commit_all(repo, "Initial models")
+
+
+class DoctorReportTests(unittest.TestCase):
+    """Each line of the report is about its own tool, whichever one fails."""
+
+    def _doctor(
+        self, *args: str, java: bool, jar: str
+    ) -> Tuple[int, Dict[str, str], Dict[str, Any]]:
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            home = Path(raw_tmp)
+            candidates: List[str] = []
+            if java:
+                fake = home / "java"
+                fake.write_text("#!/bin/sh\necho 'openjdk version \"21.0.1\"' >&2\n")
+                fake.chmod(0o755)
+                candidates.append(str(fake))
+            env = {"HOME": raw_tmp, "PATH": "/usr/bin:/bin"}
+            version, _, _ = run_tlc.resolve_locked_release()
+            cached = run_tlc.default_cache_jar_path(version, env=env, home=home)
+            if jar == "damaged":
+                cached.parent.mkdir(parents=True)
+                cached.write_bytes(b"not the pinned jar")
+            download = mock.Mock(side_effect=RuntimeError("Failed to download"))
+            outputs = []
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.multiple(
+                    run_tlc,
+                    _candidate_java_paths=lambda env, home: candidates,
+                    STANDARD_JAR_PATHS=(),
+                    fetch_tlc_jar=download,
+                ),
+                mock.patch.object(Path, "home", return_value=home),
+            ):
+                for extra in ((), ("--json",)):
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        code = kit.main(["doctor", *args, *extra])
+                    outputs.append(out.getvalue())
+        lines = {
+            line.split("] ", 1)[1].split(":", 1)[0]: line.strip()
+            for line in outputs[0].splitlines()
+            if "] " in line
+        }
+        return code, lines, json.loads(outputs[1])
+
+    def test_a_jar_problem_is_not_reported_as_a_java_problem(self) -> None:
+        for args, jar in ((("--fetch",), ""), ((), ""), ((), "damaged")):
+            with self.subTest(args=args, jar=jar):
+                code, lines, payload = self._doctor(*args, java=True, jar=jar)
+                self.assertEqual(code, 1)
+                self.assertEqual(lines["java"], '[OK] java: openjdk version "21.0.1"')
+                self.assertIn("[FAIL] tla2tools.jar: ", lines["tla2tools.jar"])
+                self.assertIn("(verified=False)", lines["tla2tools.jar"])
+                self.assertEqual(
+                    payload["java"],
+                    {"ok": True, "version": 'openjdk version "21.0.1"', "error": None},
+                )
+
+    def test_a_java_problem_is_not_reported_as_a_jar_problem(self) -> None:
+        code, lines, payload = self._doctor(java=False, jar="damaged")
+        self.assertEqual(code, 1)
+        self.assertEqual(lines["java"], "[FAIL] java: java executable was not found.")
+        self.assertEqual(
+            lines["tla2tools.jar"],
+            "[FAIL] tla2tools.jar: not checked, because java does not work",
+        )
+        self.assertEqual(
+            payload["java"],
+            {"ok": False, "version": None, "error": "java executable was not found."},
+        )
 
 
 class KitDemoAndLockTests(unittest.TestCase):
