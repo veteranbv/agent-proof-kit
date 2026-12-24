@@ -30,6 +30,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -316,11 +317,18 @@ def normalized_cfg(cfg_path: Path) -> str:
 
 def _atomic_write_text(dest: Path, content: str) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        mode = stat.S_IMODE(dest.stat().st_mode)
+    else:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o666 & ~umask
     tmp_path: Optional[Path] = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
+            newline="",
             dir=str(dest.parent),
             prefix=f".{dest.name}.",
             suffix=".tmp",
@@ -330,6 +338,7 @@ def _atomic_write_text(dest: Path, content: str) -> None:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
+        os.chmod(str(tmp_path), mode)
         os.replace(str(tmp_path), str(dest))
         tmp_path = None
     finally:
@@ -1283,6 +1292,19 @@ def _resolve_skill_targets(
     return proj_mapping[host]
 
 
+def _not_a_directory(directories: Sequence[Path]) -> List[str]:
+    """Report what stops these directories from being created: a file or a broken link."""
+    blockers: List[str] = []
+    for directory in directories:
+        for path in (directory, *directory.parents):
+            if path.is_dir():
+                break
+            if path.exists() or path.is_symlink():
+                blockers.append(f"Not a directory: {path}")
+                break
+    return blockers
+
+
 def _install_skills_impl(
     target_roots: Sequence[Path],
     symlink: bool,
@@ -1299,6 +1321,10 @@ def _install_skills_impl(
         if not src.is_dir():
             return [], [f"Source skill directory not found: {src}"]
         source_skills[name] = src.resolve()
+
+    blockers = _not_a_directory(target_roots)
+    if blockers:
+        return [], blockers
 
     plan: List[Tuple[str, Path, Path]] = []
     conflicts: List[str] = []
@@ -1404,7 +1430,12 @@ def _plan_agents_md_update(
     block = _render_agents_guidance_block(layers, installed_skills=installed_skills)
     if not agents_path.exists():
         return block, "create"
-    existing = agents_path.read_text(encoding="utf-8")
+    try:
+        existing = agents_path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RuntimeError(f"Cannot read {agents_path}: {exc}") from exc
+    newline = "\r\n" if "\r\n" in existing else "\n"
+    block = block.replace("\n", newline)
 
     marker_pairs = (
         (AGENTS_BEGIN_MARKER, AGENTS_END_MARKER),
@@ -1422,22 +1453,19 @@ def _plan_agents_md_update(
             end_idx = existing.index(end_m) + len(end_m)
             if end_idx < start_idx:
                 raise RuntimeError(f"{agents_path} has {end_m} before {begin_m}.")
-            replacement = block.rstrip("\n")
+            replacement = block.rstrip("\r\n")
             updated = existing[:start_idx] + replacement + existing[end_idx:]
             if not updated.endswith("\n"):
-                updated += "\n"
+                updated += newline
             action = "unchanged" if updated == existing else "update"
             return updated, action
 
-    sep = (
-        ""
-        if not existing
-        else (
-            "\n"
-            if existing.endswith("\n\n")
-            else ("\n" if existing.endswith("\n") else "\n\n")
-        )
-    )
+    if not existing:
+        sep = ""
+    elif existing.endswith("\n"):
+        sep = newline
+    else:
+        sep = newline * 2
     return existing + sep + block, "append"
 
 
@@ -1515,6 +1543,12 @@ def cmd_init(args: argparse.Namespace) -> int:
         if not args.force:
             conflicts.append(str(workflow_dst))
 
+    target_dirs: List[Path] = []
+    if include_tla:
+        target_dirs.append(dest_tla_dir)
+        if not args.no_workflow:
+            target_dirs.append(workflow_dst.parent)
+
     skill_roots: List[Path] = []
     if not args.no_skills:
         skill_roots = _resolve_skill_targets(
@@ -1526,7 +1560,9 @@ def cmd_init(args: argparse.Namespace) -> int:
                 if (dst.exists() or dst.is_symlink()) and not args.force:
                     conflicts.append(str(dst))
 
-    agents_path = target_repo / "AGENTS.md"
+    agents_link = target_repo / "AGENTS.md"
+    # Write through a link such as AGENTS.md -> CLAUDE.md instead of replacing it.
+    agents_path = agents_link.resolve()
     existing_layers, existing_skills = _detect_existing_layers_and_skills(target_repo)
     replace_layers = bool(getattr(args, "replace", False))
     if replace_layers:
@@ -1545,6 +1581,13 @@ def cmd_init(args: argparse.Namespace) -> int:
         effective_skills = tuple(s for s in SKILL_NAMES if s in merged_skill_set)
 
     try:
+        blockers = _not_a_directory([*target_dirs, *skill_roots])
+        if blockers:
+            raise RuntimeError("; ".join(blockers))
+        if target_repo not in agents_path.parents:
+            raise RuntimeError(
+                f"{agents_link} links to {agents_path}, which is outside the repository."
+            )
         new_agents_text, agents_action = _plan_agents_md_update(
             agents_path, effective_layers, installed_skills=effective_skills
         )
