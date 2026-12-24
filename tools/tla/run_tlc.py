@@ -397,7 +397,7 @@ def find_java(
     return None
 
 
-def _find_working_java(
+def find_working_java(
     env: Dict[str, str],
     home: Path,
 ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
@@ -458,7 +458,7 @@ def find_backend(
 
     def _resolve_java_bin() -> Tuple[Optional[str], Optional[str]]:
         if verify_java:
-            jbin, _, jerr = _find_working_java(active_env, active_home)
+            jbin, _, jerr = find_working_java(active_env, active_home)
             return jbin, jerr
         jbin = find_java(active_env, active_home, verify=False)
         return jbin, None if jbin else "java was not found."
@@ -696,7 +696,7 @@ def _prepare_backend(
                 "error_summary": java_err or "Java runtime check failed.",
             }
     else:
-        java_bin, java_version, java_err = _find_working_java(active_env, active_home)
+        java_bin, java_version, java_err = find_working_java(active_env, active_home)
         if java_bin is None:
             return {
                 "ok": False,

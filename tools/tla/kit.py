@@ -386,6 +386,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     backend_ok = backend.get("status") == "available" and bool(
         backend.get("jar_verified")
     )
+    # The backend check stops at its first problem and then says nothing about the other tool.
+    java_version: Optional[str] = backend.get("java_version")
+    java_err: Optional[str] = None
+    if not java_version:
+        _, java_version, java_err = run_tlc.find_working_java(
+            dict(os.environ), Path.home()
+        )
+    java_ok = bool(java_version)
 
     all_ok = py_ok and git_ok and lock_ok and backend_ok
     payload: Dict[str, Any] = {
@@ -398,6 +406,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "error": lock_err,
             **lock_detail,
         },
+        "java": {"ok": java_ok, "version": java_version, "error": java_err},
         "tlc": backend,
     }
     if not backend_ok and not args.fetch:
@@ -420,16 +429,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             )
         else:
             print(f"  [FAIL] lockfile: {lock_err}")
-        java_ok = bool(backend.get("java_version"))
-        print(
-            f"  [{'OK' if java_ok else 'FAIL'}] java: "
-            f"{backend.get('java_version') or backend.get('error_summary') or 'missing'}"
-        )
-        print(
-            f"  [{'OK' if backend_ok else 'FAIL'}] tla2tools.jar: "
+        print(f"  [{'OK' if java_ok else 'FAIL'}] java: {java_version or java_err}")
+        jar_info = (
             f"{backend.get('jar_path') or 'not found'} "
             f"(verified={bool(backend.get('jar_verified'))})"
         )
+        if not java_ok:
+            jar_info = "not checked, because java does not work"
+        print(f"  [{'OK' if backend_ok else 'FAIL'}] tla2tools.jar: {jar_info}")
         if backend.get("error_summary") and not backend_ok:
             print(f"  detail: {backend['error_summary']}")
         if payload.get("hint"):
