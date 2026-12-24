@@ -310,6 +310,12 @@ class RepoHygieneTests(unittest.TestCase):
             tags = re.findall(r"git clone --branch (\S+)", text)
             self.assertEqual(tags, [f"v{newest}"], name)
 
+    def test_quick_start_clone_has_the_history_that_verify_needs(self) -> None:
+        text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        clone = re.findall(r"(?m)^git clone .*$", text)
+        self.assertEqual(len(clone), 1)
+        self.assertNotIn("--depth", clone[0])
+
     def test_default_tlc_is_not_the_release_that_upstream_rebuilds(self) -> None:
         lock = json.loads((TOOLS_DIR / "tla2tools.lock.json").read_text("utf-8"))
         self.assertEqual(lock["version"], "1.7.4")

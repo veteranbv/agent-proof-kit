@@ -25,8 +25,8 @@ skill's `scripts/` directory.
 
 `statechart.py` runs on Python 3.9+ (stdlib only), loads `run_tlc.py` from its
 own directory only, and requires a SHA-256-verified `tla2tools.jar` before
-running Java. Always pass a new or empty `--out` directory outside the target
-repository.
+running Java. If the jar is missing, add `--fetch-jar` once to download it.
+Always pass a new or empty `--out` directory outside the target repository.
 
 ```bash
 python3 -I tools/tla/statechart.py path/to/Spec.tla \

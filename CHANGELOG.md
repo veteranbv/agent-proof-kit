@@ -11,6 +11,9 @@ All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are document
 - `check_spec_drift.py` reads block comments. A path, a `file:line` anchor or an `@covers:` line inside `(* ... *)` was ignored without a message.
 - `check_spec_drift.py` reads `@covers: app.py (the lock)` and `@covers: app.py, lock.py`. A line with more than one word was ignored, unless a path in it had a folder. Each path in the list has to exist now, so a typo is reported too.
 - `check_spec_drift.py --format text` names each broken reference and prints the reason for an error. It showed only a count.
+- `check_spec_drift.py` counts a merge commit as one change, like a squash. A pull request that changed the spec and then only the code, as a review fix does, passed and then failed on `main` after "Create a merge commit". "Rebase and merge" can still do that; `docs/adopting.md` says how to avoid it.
+- A missing or outdated `tla2tools.jar` error says how to download the pinned one. The skills `state-machine-audit` and `statechart` name `--fetch-jar` too. With only the skills installed, nothing pointed to it, and the audit went on without TLC.
+- The quick start clones the full history. `kit.py verify` stops with an error in a clone made with `--depth 1`.
 
 ## [0.2.2] - 2026-12-24
 

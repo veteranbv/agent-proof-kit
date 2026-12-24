@@ -308,6 +308,48 @@ class RunTlcCliAndIntegrityTests(unittest.TestCase):
             self.assertIn(mismatch, payload["error_summary"])
             self.assertFalse(sentinel.exists(), "Corrupted jar must never be executed")
 
+    def test_a_missing_or_wrong_jar_says_how_to_download_the_pinned_one(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-test-hint-") as td:
+            tmp = Path(td)
+            java = tmp / "jdk" / "bin" / "java"
+            _write_executable(java, "#!/bin/sh\necho 'openjdk version \"21\"' >&2\n")
+            old_jar = tmp / "share" / "tla2tools.jar"
+            old_jar.parent.mkdir()
+            old_jar.write_bytes(b"another release")
+            env = {"PATH": str(java.parent), "JAVA_HOME": str(tmp / "jdk")}
+
+            def error(jars: Tuple[Path, ...], **changes: Any) -> str:
+                options: Dict[str, Any] = {"env": env, "home": tmp, **changes}
+                result = run_tlc.check_backend(jar_paths=jars, **options)
+                self.assertNotEqual(result["status"], "available")
+                return str(result["error_summary"])
+
+            hint = "run_tlc.py --check-only --fetch-jar"
+            self.assertIn(hint, error(()))
+            self.assertIn(hint, error((old_jar,)))
+            tlc = tmp / "tlc-only" / "tlc"
+            _write_executable(tlc, "#!/bin/sh\nexit 0\n")
+            path = f"{java.parent}:{tlc.parent}"
+            self.assertIn(hint, error((), env={**env, "PATH": path}))
+
+            # A download would not help with a jar the user chose, or without Java.
+            chosen = {**env, "TLA2TOOLS_JAR": str(old_jar)}
+            self.assertNotIn(hint, error((), env=chosen))
+            self.assertNotIn(hint, error((), jar=old_jar))
+            self.assertNotIn(hint, error((old_jar,), jar_sha256="0" * 64))
+            broken = tmp / "broken" / "bin" / "java"
+            _write_executable(broken, "#!/bin/sh\nexit 1\n")
+            with mock.patch.object(
+                run_tlc, "_candidate_java_paths", return_value=[str(broken)]
+            ):
+                self.assertNotIn(hint, error((old_jar,)))
+            # --fetch-jar keeps a damaged file in the cache, so it is no way out.
+            version, _, _ = run_tlc.resolve_locked_release()
+            cached = run_tlc.default_cache_jar_path(version, env=env, home=tmp)
+            cached.parent.mkdir(parents=True)
+            cached.write_bytes(b"damaged")
+            self.assertNotIn(hint, error((cached,)))
+
     def test_fetch_tlc_jar_bad_digest_deletes_temp_and_leaves_cache_clean(self) -> None:
         with tempfile.TemporaryDirectory(prefix="tla-test-fetch-") as td:
             tmp = Path(td)

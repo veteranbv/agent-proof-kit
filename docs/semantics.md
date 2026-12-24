@@ -96,8 +96,10 @@ anchors. It reads line comments and block comments (`(* ... *)`) alike:
   ordinary text if you like. The first word, and the first word after a comma in
   the list, has to be a tracked file. If it is not, that is a broken anchor.
 - **Main branch baseline.** For in-repo specs without `@sync-commit:`, drift is
-  checked against the last Git commit that modified the `.tla` file. This keeps
-  GitHub squash-merge commits green without hardcoded SHAs. Optional
+  checked against the last change to the `.tla` file on the first-parent history. A
+  squash commit or a merge commit counts as one change there, so both stay green
+  without hardcoded SHAs. A rebase merge does not, see
+  [Merge Behavior in CI](adopting.md#merge-behavior-in-ci). Optional
   `@sync-commit:` remains available for out-of-repo specs. It takes a commit hash
   or a tag. A branch or `HEAD` moves along with the code, so it is rejected.
 - **Full history.** A shallow clone can hide when a spec last changed. The check
