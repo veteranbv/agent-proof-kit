@@ -233,6 +233,174 @@ class CheckSpecDriftTests(unittest.TestCase):
             proc = _run_cli(["--repo", str(repo), "--strict"])
             return proc.returncode, json.loads(proc.stdout)["specs"][0]
 
+    def _check_spec_text(self, repo: Path, *lines: str) -> Any:
+        """Commit a spec with these lines beside a few source files, then check it."""
+        _init_git_repo(repo)
+        for rel in ("app.py", "lock.py", "Makefile", "src/lib/x.py"):
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text("a\nb\nc\n", encoding="utf-8")
+        body = "\n".join(("---- MODULE Ref ----", *lines, "===="))
+        (repo / "Ref.tla").write_text(body + "\n", encoding="utf-8")
+        _commit_all(repo, "Add spec")
+        proc = _run_cli(["--repo", str(repo), "--strict"])
+        return json.loads(proc.stdout)["specs"][0]
+
+    def test_block_comments_are_read_like_line_comments(self) -> None:
+        for lines, covered, broken in (
+            (["(* At src/lib/x.py:2 and app.py:9. *)"], 2, ["app.py:9"]),
+            (
+                ["(* app.py:9", "   (* two *) src/lib/x.py:9", "*)"],
+                2,
+                ["app.py:9", "src/lib/x.py:9"],
+            ),
+            (["(* never closed", "app.py:9"], 1, ["app.py:9"]),
+            (["(* a *) Init == TRUE (* app.py:9 *)"], 1, ["app.py:9"]),
+            (["(* --algorithm A", "  \\* app.py:9", "*)"], 1, ["app.py:9"]),
+            (['Init == x = "(*"', "\\* app.py:1", 'Next == x = "app.py:9 *)"'], 1, []),
+        ):
+            with self.subTest(lines=lines), tempfile.TemporaryDirectory() as td:
+                row = self._check_spec_text(Path(td), *lines)
+                self.assertEqual([b["ref"] for b in row["broken_anchors"]], broken)
+                self.assertEqual(len(row["covered_files"]), covered, row)
+                for item in row["broken_anchors"]:
+                    text = (Path(td) / "Ref.tla").read_text(encoding="utf-8")
+                    line = text.split("\n")[item["spec_line"] - 1]
+                    self.assertIn(item["ref"], line)
+
+    def test_covers_line_reads_every_path_or_reports_it(self) -> None:
+        for line, covered, broken in (
+            ("\\* @covers: app.py", ["app.py"], []),
+            ("\\* @covers: app.py:1", ["app.py"], []),
+            ("\\* @covers: app.py#L1", ["app.py"], []),
+            ("\\* @covers: Makefile", ["Makefile"], []),
+            ("\\* @covers: app.py (the lock)", ["app.py"], []),
+            ("\\* @covers: app.py - see lock.py", ["app.py"], []),
+            ("\\* @covers: app.py, lock.py", ["app.py", "lock.py"], []),
+            ("\\* @covers: app.py lock.py", ["app.py", "lock.py"], []),
+            ("\\* @covers: app.py, gone.py", ["app.py"], ["gone.py"]),
+            (
+                "\\* @covers: app.py, Makefile, lock.py",
+                ["Makefile", "app.py", "lock.py"],
+                [],
+            ),
+            ("\\* @covers: app.py Makefile", ["Makefile", "app.py"], []),
+            ("\\* @covers: app.py gone.py", ["app.py"], ["gone.py"]),
+            ("\\* @covers: app.py, Gonefile (old)", ["app.py"], ["Gonefile"]),
+            ("\\* @covers: app.py the lock, held", ["app.py"], []),
+            ("\\* @covers: app.py,", ["app.py"], []),
+            ("\\* @covers: ,", [], ["@covers:"]),
+            ("\\* @covers: gone.py - the lock", [], ["gone.py"]),
+            ("\\* @covers: src/gone.py (the lock)", [], ["src/gone.py"]),
+            ("\\* @covers: the lock", [], ["the"]),
+            ("\\* @covers:", [], ["@covers:"]),
+            ("(* @covers: app.py *)", ["app.py"], []),
+            ("(* @covers: gone.py *)", [], ["gone.py"]),
+            ("(***\n * @covers: app.py  *\n ***)", ["app.py"], []),
+            ("(*\n  \\* @covers: gone.py\n*)", [], ["gone.py"]),
+        ):
+            with self.subTest(line=line), tempfile.TemporaryDirectory() as td:
+                row = self._check_spec_text(Path(td), line, "\\* src/lib/x.py:1")
+                self.assertEqual([b["ref"] for b in row["broken_anchors"]], broken)
+                self.assertEqual(row["covered_files"], [*covered, "src/lib/x.py"])
+
+    def test_sync_commit_must_not_move_with_the_code(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-ref-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            base = _commit_all(repo, "Base commit")
+            _git(repo, "tag", "v1")
+            _git(repo, "tag", "-a", "v1-annotated", "-m", "v1")
+            for ref, status in (
+                (base, "stale"),
+                (base[:10].upper(), "stale"),
+                ("v1", "stale"),
+                ("tags/v1", "stale"),
+                ("refs/tags/v1", "stale"),
+                ("v1-annotated", "stale"),
+                ("HEAD", "broken_anchors"),
+                ("@", "broken_anchors"),
+                ("HEAD~0", "broken_anchors"),
+                ("main", "broken_anchors"),
+                ("refs/heads/main", "broken_anchors"),
+            ):
+                with self.subTest(ref=ref):
+                    (repo / "app.py").write_text(f"x = '{ref}'\n", encoding="utf-8")
+                    (repo / "App.tla").write_text(
+                        "---- MODULE App ----\n\\* @covers: app.py\n"
+                        f"(***\n * @sync-commit: {ref}  *\n ***)\n"
+                        f"\\* @sync-commit: {base} is ignored, the first one counts\n"
+                        "====\n",
+                        encoding="utf-8",
+                    )
+                    _commit_all(repo, "Change the code and the spec")
+                    proc = _run_cli(["--repo", str(repo), "--strict"])
+                    row = json.loads(proc.stdout)["specs"][0]
+                    self.assertEqual((proc.returncode, row["status"]), (2, status), row)
+                    if status == "broken_anchors":
+                        reason = row["broken_anchors"][0]["reason"]
+                        self.assertIn("commit hash or a tag", reason)
+
+    def test_shallow_clone_is_an_error_unless_it_shows_the_last_spec_change(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-shallow-") as td:
+            repo = Path(td) / "full"
+            _init_git_repo(repo)
+            spec = "---- MODULE App ----\n\\* @covers: app.py\n====\n"
+            (repo / "app.py").write_text("x = 0\n", encoding="utf-8")
+            _commit_all(repo, "Base commit")
+            (repo / "App.tla").write_text(spec, encoding="utf-8")
+            _commit_all(repo, "Add spec")
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _commit_all(repo, "Change the code")
+
+            def check(depth: int, *args: str) -> "subprocess.CompletedProcess[str]":
+                clone = Path(td) / f"depth-{len(list(Path(td).iterdir()))}"
+                _git(repo, "clone", f"--depth={depth}", repo.as_uri(), str(clone))
+                return _run_cli(["--repo", str(clone), "--strict", *args])
+
+            # The code changed after the spec, whatever the clone can see.
+            for depth in (1, 2):
+                proc = check(depth, "--format", "text")
+                self.assertEqual(proc.returncode, 1, proc.stdout)
+                self.assertIn("git fetch --unshallow", proc.stdout)
+            self.assertEqual(check(3).returncode, 2)
+
+            (repo / "App.tla").write_text(spec + "\n(* v2 *)\n", encoding="utf-8")
+            _commit_all(repo, "Update the spec")
+            self.assertEqual(check(1).returncode, 1)
+            self.assertEqual(check(2).returncode, 0)
+
+            # A pinned commit does not depend on the history of the spec.
+            pin = _git(repo, "rev-parse", "HEAD")
+            (repo / "App.tla").write_text(
+                spec + f"\\* @sync-commit: {pin}\n", encoding="utf-8"
+            )
+            _commit_all(repo, "Pin the spec")
+            self.assertEqual(check(2).returncode, 0)
+            self.assertEqual(check(1).returncode, 2)
+
+    def test_deleted_covered_file_is_reported_once(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-deleted-") as td:
+            repo = Path(td)
+            self._check_spec_text(repo, "\\* @covers: src/lib/x.py")
+            _git(repo, "rm", "src/lib/x.py")
+            _commit_all(repo, "Delete the file")
+            proc = _run_cli(["--repo", str(repo), "--strict"])
+            row = json.loads(proc.stdout)["specs"][0]
+            self.assertEqual(
+                [b["ref"] for b in row["broken_anchors"]], ["src/lib/x.py"]
+            )
+
+    def test_text_output_names_every_broken_reference(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-text-") as td:
+            repo = Path(td)
+            self._check_spec_text(repo, "\\* @covers: gone.py", "\\* app.py:9")
+            proc = _run_cli(["--repo", str(repo), "--strict", "--format", "text"])
+            self.assertIn("    gone.py: covered file missing or unsafe\n", proc.stdout)
+            self.assertIn("    app.py:9: line 9 exceeds file length 3", proc.stdout)
+
     def test_path_at_the_end_of_a_sentence_is_covered(self) -> None:
         for comment in (
             "Models src/app.py.",

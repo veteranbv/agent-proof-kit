@@ -82,7 +82,7 @@ The lock does not stop a pull request that edits the lock itself. Review changes
 
 `check_spec_drift.py` links each `.tla` spec back to source code through
 `\* @covers: <repo-relative-path>` headers and inline `\* dir/file.ext:line`
-anchors:
+anchors. It reads line comments and block comments (`(* ... *)`) alike:
 
 - **Strict anchoring (`--strict`).** Every runnable spec must declare at least
   one covered source path. Bare basenames without a directory prefix (for
@@ -92,10 +92,17 @@ anchors:
   escapes outside the repository root are rejected.
 - **Line range checks.** Every `file:line` and `file:start-end` anchor must
   point to an existing file and valid line numbers within that file.
+- **`@covers:` lines.** One path, or more with commas between them, and then
+  ordinary text if you like. The first word, and the first word after a comma in
+  the list, has to be a tracked file. If it is not, that is a broken anchor.
 - **Main branch baseline.** For in-repo specs without `@sync-commit:`, drift is
   checked against the last Git commit that modified the `.tla` file. This keeps
   GitHub squash-merge commits green without hardcoded SHAs. Optional
-  `@sync-commit:` remains available for out-of-repo specs.
+  `@sync-commit:` remains available for out-of-repo specs. It takes a commit hash
+  or a tag. A branch or `HEAD` moves along with the code, so it is rejected.
+- **Full history.** A shallow clone can hide when a spec last changed. The check
+  then exits `1` instead of guessing. Use `fetch-depth: 0` in
+  `actions/checkout`, as `templates/workflows/tla.yml` does.
 - **PR mode (`--pr-base`) and whitespace-only rejection.** On a pull request,
   if any covered file changed in `merge-base..HEAD`, the corresponding `.tla`
   spec must also be updated in that PR. Whitespace-only diffs on the `.tla`

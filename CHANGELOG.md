@@ -2,6 +2,16 @@
 
 All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- `check_spec_drift.py` stops with an error in a shallow clone that hides when a spec last changed. Git shows every file as added in the oldest commit of such a clone, so a stale spec was reported as `in_sync`. That is what `actions/checkout` gives you unless you set `fetch-depth: 0`. The bundled `tla.yml` sets it.
+- `check_spec_drift.py` rejects `@sync-commit: HEAD` or a branch name. Both move along with the code, so the check could never fail. A commit hash or a tag still works.
+- `check_spec_drift.py` reads block comments. A path, a `file:line` anchor or an `@covers:` line inside `(* ... *)` was ignored without a message.
+- `check_spec_drift.py` reads `@covers: app.py (the lock)` and `@covers: app.py, lock.py`. A line with more than one word was ignored, unless a path in it had a folder. Each path in the list has to exist now, so a typo is reported too.
+- `check_spec_drift.py --format text` names each broken reference and prints the reason for an error. It showed only a count.
+
 ## [0.2.2] - 2026-12-24
 
 ### Fixed

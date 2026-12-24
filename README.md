@@ -174,6 +174,7 @@ See [docs/adopting.md](docs/adopting.md) for modular `--with` adoption,
 | Dead action (`total == 0` in TLC coverage) | Fails strict check so over-tight guards cannot mask bugs | `2` |
 | Covered code changed without substantive spec edit | Fails drift check (whitespace-only PR spec diffs are rejected) | `2` |
 | Broken or ambiguous `file:line` anchor, or missing `@covers:` | Fails `--strict` drift check | `2` |
+| Shallow clone that hides when a spec last changed | Refuses to guess and stops the drift check | `1` |
 | Deleted model, removed `Next` action, or dropped `INVARIANT` | Fails `tla.lock.json` integrity check until `kit.py lock` is reviewed | `2` |
 | Incomplete or unrecognized TLC coverage output (`--strict`) | Refuses to guess and fails strict coverage check | `2` |
 | Untracked `.tla` or `.cfg` files present during `verify` | Fails closed so unstaged specs are never silently skipped | `2` |
