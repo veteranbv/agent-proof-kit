@@ -34,7 +34,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, NoReturn, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterator, List, NoReturn, Optional, Sequence, Set, Tuple
 
 _TOOLS_DIR = Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
@@ -277,13 +277,14 @@ def _detect_existing_layers_and_skills(
 
 AGENTS_GUIDANCE_BLOCK = _render_agents_guidance_block(ALL_LAYERS)
 
-_BLOCK_COMMENT_RE = re.compile(r"\(\*.*?\*\)", re.DOTALL)
-_INVARIANTS_HEADER_RE = re.compile(r"^\s*INVARIANTS?\b(.*)$")
-_CFG_SECTION_RE = re.compile(
-    r"^\s*(?:INIT|NEXT|SPECIFICATION|INVARIANT|INVARIANTS|PROPERTY|PROPERTIES|"
-    r"CONSTANT|CONSTANTS|CONSTRAINT|CONSTRAINTS|ACTION_CONSTRAINT|"
-    r"ACTION_CONSTRAINTS|SYMMETRY|VIEW|CHECK_DEADLOCK|ALIAS|POSTCONDITION|"
-    r"TERMINAL)\b"
+# TLC reads a .cfg as tokens. Block comments nest, and strings are kept whole. Any other
+# character, even an odd space, is a token of its own, because TLC may stop reading there.
+_CFG_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|\\\*[^\r\n]*|\(\*|<-|\w+|[^ \t\r\n]')
+_CFG_COMMENT_EDGE_RE = re.compile(r"\(\*|\*\)")
+_CFG_KEYWORDS = frozenset(
+    "INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY PROPERTIES CONSTANT CONSTANTS "
+    "CONSTRAINT CONSTRAINTS ACTION_CONSTRAINT ACTION_CONSTRAINTS SYMMETRY VIEW ALIAS "
+    "CHECK_DEADLOCK POSTCONDITION POSTCONDITIONS".split()
 )
 
 
@@ -295,32 +296,37 @@ class KitArgumentParser(argparse.ArgumentParser):
         self.exit(1, f"{self.prog}: error: {message}\n")
 
 
+def _cfg_tokens(cfg_path: Path) -> Iterator[str]:
+    text = cfg_path.read_text(encoding="utf-8", errors="replace")
+    pos = depth = 0
+    while True:
+        match = (_CFG_COMMENT_EDGE_RE if depth else _CFG_TOKEN_RE).search(text, pos)
+        if match is None:
+            return
+        pos, token = match.end(), match.group()
+        if token == "(*":
+            depth += 1
+        elif depth:
+            depth -= 1
+        elif not token.startswith("\\*"):
+            yield token
+
+
 def parse_cfg_invariants(cfg_path: Path) -> List[str]:
     """Extract sorted unique invariant names from INVARIANT/INVARIANTS sections."""
-    text = cfg_path.read_text(encoding="utf-8", errors="replace")
-    without_blocks = _BLOCK_COMMENT_RE.sub("", text)
     found: Set[str] = set()
-    in_invariants = False
-    for raw_line in without_blocks.splitlines():
-        code_part, _, _ = raw_line.partition(r"\*")
-        stripped = code_part.strip()
-        if not stripped:
-            continue
-        m_inv = _INVARIANTS_HEADER_RE.match(code_part)
-        if m_inv:
-            in_invariants = True
-            for tok in m_inv.group(1).split():
-                if tok:
-                    found.add(tok)
-            continue
-        if _CFG_SECTION_RE.match(code_part):
-            in_invariants = False
-            continue
-        if in_invariants:
-            for tok in stripped.split():
-                if tok:
-                    found.add(tok)
+    section = ""
+    for token in _cfg_tokens(cfg_path):
+        if token in _CFG_KEYWORDS:
+            section = token
+        elif section.startswith("INVARIANT"):
+            found.add(token)
     return sorted(found)
+
+
+def normalized_cfg(cfg_path: Path) -> str:
+    """The .cfg as TLC reads it: every token in order, without comments or layout."""
+    return " ".join(_cfg_tokens(cfg_path))
 
 
 def _atomic_write_text(dest: Path, content: str) -> None:
@@ -1692,6 +1698,7 @@ def _build_lock_from_tlc_run(
             "cfg": cfg_rel,
             "invariants": invariants,
             "actions": actions,
+            "cfg_text": normalized_cfg(repo / cfg_rel),
         }
 
     helpers_sorted = sorted(
@@ -1746,6 +1753,11 @@ def _diff_lock_dicts(
             diffs.append(
                 f"{spec}: actions differ (locked={a.get('actions')}, "
                 f"live={e.get('actions')})"
+            )
+        if e.get("cfg_text") != a.get("cfg_text"):
+            diffs.append(
+                f"{spec}: cfg_text differ (locked={a.get('cfg_text')}, "
+                f"live={e.get('cfg_text')})"
             )
     return diffs
 
@@ -1935,10 +1947,17 @@ def _validate_lock_schema(
                 None,
                 f"{lock_path}: lock entry for {spec_rel!r} must have a string list 'actions'.",
             )
+        # Optional: locks written by 0.2.0 or older do not have it.
+        if not isinstance(entry.get("cfg_text", ""), str):
+            return (
+                None,
+                f"{lock_path}: lock entry for {spec_rel!r} must have a string 'cfg_text'.",
+            )
         validated[spec_rel] = {
             "cfg": cfg,
             "invariants": list(invariants),
             "actions": list(actions),
+            "cfg_text": entry.get("cfg_text"),
         }
     return validated, None
 
@@ -2008,7 +2027,9 @@ def reconcile_lock(
     cfg_mismatches: List[Dict[str, str]] = []
     missing_actions: Dict[str, List[str]] = {}
     missing_invariants: Dict[str, List[str]] = {}
+    changed_cfgs: Dict[str, Dict[str, str]] = {}
     findings: List[str] = []
+    warnings: List[str] = []
 
     for spec_rel in deleted_models:
         findings.append(f"locked model was deleted or missing: {spec_rel}")
@@ -2037,6 +2058,21 @@ def reconcile_lock(
                 findings.append(
                     f"{spec_rel}: locked invariant(s) removed from {live_cfg}: "
                     + ", ".join(dropped_invs)
+                )
+            locked_text, live_text = (
+                lock_entry["cfg_text"],
+                normalized_cfg(repo / live_cfg),
+            )
+            if locked_text is None:
+                warnings.append(
+                    f"{spec_rel}: this lock does not pin PROPERTY, CONSTANT or "
+                    "CHECK_DEADLOCK; run 'python3 -I tools/tla/kit.py lock' to add them"
+                )
+            elif locked_text != live_text:
+                changed_cfgs[spec_rel] = {"locked": locked_text, "live": live_text}
+                findings.append(
+                    f"{spec_rel}: {live_cfg} changed since it was locked "
+                    f"(locked={locked_text!r}, live={live_text!r})"
                 )
 
         locked_acts: List[str] = list(lock_entry["actions"])
@@ -2069,6 +2105,8 @@ def reconcile_lock(
         "cfg_mismatches": cfg_mismatches,
         "missing_actions": missing_actions,
         "missing_invariants": missing_invariants,
+        "changed_cfgs": changed_cfgs,
+        "warnings": warnings,
         "findings": findings,
     }
     return report, (2 if findings else 0)
@@ -2200,6 +2238,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
         print(f"status: {lock_payload['status']} ({lock_path.name})")
         for item in lock_payload.get("findings") or []:
             print(f"  - {item}")
+        for item in lock_payload.get("warnings") or []:
+            print(f"  warning: {item}")
         if lock_payload.get("error"):
             print(f"  error: {lock_payload['error']}")
         if untracked_tla:

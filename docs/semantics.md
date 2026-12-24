@@ -55,6 +55,10 @@ of `Next` to get a green build.
 - Every tracked model (`.tla` + `.cfg` pair)
 - Every action referenced in each model's `Next` relation
 - Every invariant listed under `INVARIANTS` (or `INVARIANT`) in each `.cfg`
+- The whole `.cfg` as TLC reads it (`cfg_text`), without comments or layout. Any other
+  change is a finding, an added `INVARIANT` or `PROPERTY` included. A lock written by
+  0.2.0 or older has no `cfg_text`; `verify` still passes and prints a warning until you
+  run `kit.py lock`
 - Any explicitly declared `helper_modules` (shared `.tla` utility modules that
   have no standalone `.cfg`)
 
@@ -65,6 +69,9 @@ leaving an unregistered tracked model fails with exit code `2`. A malformed
 `tla.lock.json` schema fails with exit code `1`. Intentional changes require
 running `python3 -I tools/tla/kit.py lock` and committing the updated
 `tla.lock.json`, making every relaxation visible in the pull request diff.
+
+The lock does not stop a pull request that edits the lock itself. Review changes to
+`tla.lock.json` as you would a change to the specs.
 
 ## Drift Detection and PR Rules
 
