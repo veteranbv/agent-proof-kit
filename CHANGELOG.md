@@ -11,7 +11,7 @@ All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are document
 
 ### Added
 
-- `run_tlc.py` rejects a `.cfg` with an unclosed comment, or with `;`, `?`, a backtick, a stray quote, a control character or a non-ASCII character outside comments and strings. TLC 1.7.4 stops reading there without an error and ignores every later setting, so a dropped `INVARIANT` looked like a pass. TLC 1.8.0 rejects these files itself.
+- `run_tlc.py` rejects a `.cfg` with an unclosed comment, or with `;`, `?`, a backtick, a stray quote, a control character or a non-ASCII character outside comments and strings. It also rejects a string that holds a backtick, a line break or an escape other than `\n`, `\t`, `\r`, `\f`, `\\` and `\"`. TLC 1.7.4 stops reading there without an error and ignores every later setting, so a dropped `INVARIANT` looked like a pass. TLC 1.8.0 rejects these files itself, except that it can read a backtick in a string.
 - `tla.lock.json` pins the text of each `.cfg` in `cfg_text`, without comments or layout. Removing a `PROPERTY`, shrinking a constant or turning off `CHECK_DEADLOCK` now fails `verify`, and so does any other edit until you run `kit.py lock`. Older locks stay valid (`schema_version` is still 1) and print a warning. Run `kit.py lock` once after updating.
 
 ### Fixed

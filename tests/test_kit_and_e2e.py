@@ -198,6 +198,7 @@ class KitDemoAndLockTests(unittest.TestCase):
                 'W = {"w 1",\n "w  1","(*a*)", "b \\\\* c"}',
                 'W = { "w 1" , "w  1" , "(*a*)" , "b \\\\* c" }',
             ),
+            "operators before a star": ("/\\* A \\/\\* B\n//\\* C", "/\\ * A \\/ //"),
             # TLC 1.7.4 silently stops reading at either of these.
             "odd spaces are tokens": ("A \f B \u00a0 C", "A \f B \u00a0 C"),
         }
@@ -213,7 +214,8 @@ class KitDemoAndLockTests(unittest.TestCase):
             cfg = Path(td) / "M.cfg"
             cfg.write_text(
                 "SPECIFICATION Spec INVARIANT B\nINVARIANTS A\n  B \\* C\n"
-                "(* (* x *) INVARIANT Gone *)\nPROPERTY Live\n",
+                "(* (* x *) INVARIANT Gone *)\nPROPERTY Live\n"
+                "CONSTANT W = <1>INVARIANT Gone <- Other\n",
                 encoding="utf-8",
             )
             self.assertEqual(kit.parse_cfg_invariants(cfg), ["A", "B"])
@@ -274,6 +276,34 @@ class KitDemoAndLockTests(unittest.TestCase):
             lock["models"][spec]["cfg_text"] = 1
             (base / "tla.lock.json").write_text(json.dumps(lock), encoding="utf-8")
             self.assertEqual(verify(base)[0], 1)
+
+    def test_a_string_cannot_hide_a_violated_invariant(self) -> None:
+        # TLC 1.7.4 passes all of these. It stops at the first two strings, and the last
+        # one runs from the backtick to the apostrophe.
+        for before, after in (
+            ('CONSTANTS\n"`"\n', ""),
+            ('CONSTANTS\n"\\*"\n', ""),
+            ('CONSTANT W = "`"\n', 'CONSTANT V = "\'"\n'),
+        ):
+            with self.subTest(before), tempfile.TemporaryDirectory() as td:
+                repo = Path(td) / "repo"
+                _create_two_model_repo(repo)
+                spec, cfg = repo / "specs/ModelA.tla", repo / "specs/ModelA.cfg"
+                text = spec.read_text(encoding="utf-8")
+                if after:
+                    text = text.replace("VARIABLE", "CONSTANT W\nVARIABLE", 1)
+                spec.write_text(
+                    text.replace("====\n", "Broken == FALSE\n====\n"), encoding="utf-8"
+                )
+                with cfg.open("a", encoding="utf-8") as handle:
+                    handle.write(f"{before}INVARIANT Broken\n{after}")
+                _commit_all(repo, "Hide an invariant")
+                locked = _run_kit(["lock", "--repo", str(repo), "--json"])
+                self.assertNotEqual(locked.returncode, 0, locked.stdout)
+                self.assertFalse((repo / "tla.lock.json").exists())
+                checked = _run_kit(["verify", "--repo", str(repo), "--json"])
+                self.assertNotEqual(checked.returncode, 0, checked.stdout)
+                self.assertIn("ModelA.cfg line", checked.stdout)
 
     def test_lock_enforcement_catches_delete_action_invariant_and_unregistered(
         self,

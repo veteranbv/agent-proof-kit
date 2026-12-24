@@ -115,9 +115,14 @@ COVERAGE_SUBEXPR_RE = re.compile(
 COVERAGE_DIVIDER_RE = re.compile(r"^\s*[-=*_]+\s*$")
 ACTION_SHAPED_LINE_RE = re.compile(r"line\s+\d+,\s+col\s+\d+")
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-# TLC reads a .cfg as tokens. Block comments nest, and strings are kept whole. Any other
-# character, even an odd space, is a token of its own, because TLC may stop reading there.
-_CFG_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|\\\*[^\r\n]*|\(\*|<-|\w+|[^ \t\r\n]')
+# TLC reads a .cfg as tokens. Block comments nest, `/\*` is `/\` and `*`, and `<1>INVARIANT`
+# is one word. A string counts only if 1.7.4 reads it the same way: it has these escapes, and
+# a backtick may hide the closing quote. Any other character, even an odd space or a stray
+# quote, is a token of its own, because TLC may stop reading there.
+_CFG_TOKEN_RE = re.compile(
+    r'"(?:\\[ntrf\\"]|[^"`\\\r\n])*"'
+    r"|/\\|[\\/]/|\\\*[^\r\n]*|\(\*|<-|<[\d*+]+>\w*|\w+|[^ \t\r\n]"
+)
 _CFG_COMMENT_EDGE_RE = re.compile(r"\(\*|\*\)")
 _CFG_STOP_RE = re.compile(r'\(\*|[";?`]|[^!-~]')
 

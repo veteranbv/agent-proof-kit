@@ -400,6 +400,11 @@ class RunTlcConfigReadTests(unittest.TestCase):
             "INVARIANT A?\n": "line 2: unexpected ?.",
             "INVARIANT `A`\n": "line 2: unexpected `.",
             'CONSTANT W = "open\n': 'line 2: unexpected ".',
+            'CONSTANT W = "a`b"\n': 'line 2: unexpected ".',
+            # 1.7.4 reads from one backtick to the next apostrophe, so Gone is in a string.
+            'CONSTANT W = "`"\nINVARIANT Gone\nCONSTANT V = "\'"\n': 'line 2: unexpected ".',
+            'CONSTANT W = "\\*"\n': 'line 2: unexpected ".',
+            'CONSTANT W = "a\rb"\n': 'line 2: unexpected ".',
             "INVARIANT A\n(* open\n(* closed *)\n": "line 3: unclosed comment.",
         }
         for settings, expected in cases.items():
@@ -414,6 +419,7 @@ class RunTlcConfigReadTests(unittest.TestCase):
             "\\* a; b? `c` \u00a0 \u2019 (* \n",
             "(* a; (* \u00e9 *) ` \f *)\n",
             'CONSTANT W = {"a;b", "\u00e9", <<1, 2>>} \\* note\r\n',
+            'CONSTANT W = "it\'s \\"\\\\ \\n (* fine"\n',
             "CONSTANT W <- [M]Big\n\tN = -1\n",
         ):
             with self.subTest(settings):
