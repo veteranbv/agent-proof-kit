@@ -188,33 +188,47 @@ class KitDemoAndLockTests(unittest.TestCase):
         self.assertEqual(payload["models_count"], 2)
         self.assertEqual(payload["diffs"], [])
 
-    def test_cfg_settings_are_read_from_every_section_form(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tla-cfg-settings-") as td:
-            cfg = Path(td) / "M.cfg"
-            cfg.write_text(
-                "(* PROPERTY Hidden\n*)\nSPECIFICATION Spec\nINVARIANTS\n  Safe\n"
-                "CONSTRAINTS Bound\nCONSTANT\n  A = 1 \\* note\nCONSTANTS B = 2\n"
-                "ALIAS View\nCHECK_DEADLOCK\n  TRUE\n",
-                encoding="utf-8",
-            )
-            self.assertEqual(
-                kit.parse_cfg_settings(cfg),
+    def test_cfg_settings_are_read_the_way_tlc_reads_them(self) -> None:
+        cases = {
+            "every section form": (
+                "SPECIFICATION Spec\nINVARIANTS\n  Safe\nCONSTRAINTS Bound\nCONSTANT\n"
+                "  A = 1 \\* note (* open\nCONSTANTS B <- C\nALIAS View\nCHECK_DEADLOCK\n TRUE",
                 {
                     "ALIAS": "View",
-                    "CONSTANT": "A = 1 B = 2",
+                    "CONSTANT": "A = 1 B <- C",
                     "CONSTRAINT": "Bound",
                     "SPECIFICATION": "Spec",
                 },
-            )
-            # Spaces and comment marks inside a string are part of the value.
-            strings = 'W = {"w 1", "w  1", "(*a*)", "b \\* c"}'
+            ),
+            "sections share a line": (
+                "PROPERTY Live CHECK_DEADLOCK FALSE INVARIANT Safe VIEW V",
+                {"CHECK_DEADLOCK": "FALSE", "PROPERTY": "Live", "VIEW": "V"},
+            ),
+            "comments nest and ignore quotes": (
+                'CONSTANT A (* x (* " *) VIEW V *) = 1 (*) y *) INIT I',
+                {"CONSTANT": "A = 1", "INIT": "I"},
+            ),
+            "strings are kept whole": (
+                'CONSTANT W={"w 1",\n "w  1","(*a*)", "b \\\\* c", "VIEW"}',
+                {"CONSTANT": 'W = { "w 1" , "w  1" , "(*a*)" , "b \\\\* c" , "VIEW" }'},
+            ),
+        }
+        with tempfile.TemporaryDirectory(prefix="tla-cfg-settings-") as td:
+            for label, (text, expected) in cases.items():
+                with self.subTest(label):
+                    cfg = Path(td) / "M.cfg"
+                    cfg.write_text(text, encoding="utf-8")
+                    self.assertEqual(kit.parse_cfg_settings(cfg), expected)
+
+    def test_cfg_invariants_are_read_the_way_tlc_reads_them(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-cfg-invariants-") as td:
+            cfg = Path(td) / "M.cfg"
             cfg.write_text(
-                "CONSTANT " + strings.replace(", ", " ,\n   ") + " (* note *)\n",
+                "SPECIFICATION Spec INVARIANT B\nINVARIANTS A\n  B \\* C\n"
+                "(* (* x *) INVARIANT Gone *)\nPROPERTY Live\n",
                 encoding="utf-8",
             )
-            self.assertEqual(
-                kit.parse_cfg_settings(cfg), {"CONSTANT": strings.replace(", ", " , ")}
-            )
+            self.assertEqual(kit.parse_cfg_invariants(cfg), ["A", "B"])
 
     def test_lock_pins_cfg_settings_and_accepts_older_locks(self) -> None:
         def edit(repo: Path, rel: str, old: str, new: str) -> None:
@@ -254,6 +268,12 @@ class KitDemoAndLockTests(unittest.TestCase):
                     "deadlock",
                     "Cap = 2",
                     "Cap = 2\nCHECK_DEADLOCK FALSE",
+                    "CHECK_DEADLOCK",
+                ),
+                (
+                    "same line",
+                    "PROPERTIES Stays",
+                    "PROPERTIES Stays CHECK_DEADLOCK FALSE",
                     "CHECK_DEADLOCK",
                 ),
                 (

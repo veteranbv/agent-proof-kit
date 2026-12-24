@@ -17,7 +17,7 @@
         "AtomicFileLock.Release"
       ],
       "cfg_settings": {
-        "CONSTANT": "Workers = {\"w1\", \"w2\"}",
+        "CONSTANT": "Workers = { \"w1\" , \"w2\" }",
         "SPECIFICATION": "Spec"
       }
     },
@@ -40,7 +40,7 @@
         "ServiceReloadRollback.Stopped"
       ],
       "cfg_settings": {
-        "CONSTANT": "Configs = {\"v1\", \"v2\"} InitialConfig = \"v1\" None = \"none\"",
+        "CONSTANT": "Configs = { \"v1\" , \"v2\" } InitialConfig = \"v1\" None = \"none\"",
         "SPECIFICATION": "Spec"
       }
     }

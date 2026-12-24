@@ -34,7 +34,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, NoReturn, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterator, List, NoReturn, Optional, Sequence, Set, Tuple
 
 _TOOLS_DIR = Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
@@ -277,19 +277,20 @@ def _detect_existing_layers_and_skills(
 
 AGENTS_GUIDANCE_BLOCK = _render_agents_guidance_block(ALL_LAYERS)
 
-_BLOCK_COMMENT_RE = re.compile(r"\(\*.*?\*\)", re.DOTALL)
-_INVARIANTS_HEADER_RE = re.compile(r"^\s*INVARIANTS?\b(.*)$")
-_CFG_SECTION_RE = re.compile(
-    r"^\s*(INIT|NEXT|SPECIFICATION|INVARIANT|INVARIANTS|PROPERTY|PROPERTIES|"
-    r"CONSTANT|CONSTANTS|CONSTRAINT|CONSTRAINTS|ACTION_CONSTRAINT|"
-    r"ACTION_CONSTRAINTS|SYMMETRY|VIEW|CHECK_DEADLOCK|ALIAS|POSTCONDITION|"
-    r"TERMINAL)\b"
-)
-_CFG_STRING = (
-    r'("(?:\\.|[^"\\\n])*")'  # kept as is, so spaces and (* *) inside it count
-)
-_CFG_COMMENT_RE = re.compile(_CFG_STRING + r"|\(\*.*?\*\)|\\\*[^\n]*", re.DOTALL)
-_CFG_SPACE_RE = re.compile(_CFG_STRING + r"|\s+")
+# TLC reads a .cfg as tokens: a section keyword counts anywhere on a line, block
+# comments nest, and neither applies inside a string.
+_CFG_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|\\\*[^\r\n]*|\(\*|<-|\w+|\S')
+_CFG_COMMENT_EDGE_RE = re.compile(r"\(\*|\*\)")
+_CFG_SECTIONS = {  # every spelling TLC accepts, mapped to one name
+    word: word
+    for word in (
+        "INIT NEXT SPECIFICATION PROPERTY SYMMETRY VIEW ALIAS CHECK_DEADLOCK "
+        "TYPE TYPE_CONSTRAINT _PERIODIC _RL_REWARD _POSSIBLE"
+    ).split()
+}
+_CFG_SECTIONS["PROPERTIES"] = "PROPERTY"
+for _word in "INVARIANT CONSTANT CONSTRAINT ACTION_CONSTRAINT POSTCONDITION".split():
+    _CFG_SECTIONS.update({_word: _word, _word + "S": _word})
 
 
 class KitArgumentParser(argparse.ArgumentParser):
@@ -300,55 +301,45 @@ class KitArgumentParser(argparse.ArgumentParser):
         self.exit(1, f"{self.prog}: error: {message}\n")
 
 
+def _cfg_tokens(text: str) -> Iterator[str]:
+    pos = depth = 0
+    while True:
+        match = (_CFG_COMMENT_EDGE_RE if depth else _CFG_TOKEN_RE).search(text, pos)
+        if match is None:
+            return
+        pos, token = match.end(), match.group()
+        if token == "(*":
+            depth += 1
+        elif depth:
+            depth -= 1
+        elif not token.startswith("\\*"):
+            yield token
+
+
+def _parse_cfg_sections(cfg_path: Path) -> Dict[str, List[str]]:
+    sections: Dict[str, List[str]] = {}
+    name = ""
+    for token in _cfg_tokens(cfg_path.read_text(encoding="utf-8", errors="replace")):
+        if token in _CFG_SECTIONS:
+            name = _CFG_SECTIONS[token]
+            sections.setdefault(name, [])
+        else:
+            sections.setdefault(name, []).append(token)
+    return sections
+
+
 def parse_cfg_invariants(cfg_path: Path) -> List[str]:
     """Extract sorted unique invariant names from INVARIANT/INVARIANTS sections."""
-    text = cfg_path.read_text(encoding="utf-8", errors="replace")
-    without_blocks = _BLOCK_COMMENT_RE.sub("", text)
-    found: Set[str] = set()
-    in_invariants = False
-    for raw_line in without_blocks.splitlines():
-        code_part, _, _ = raw_line.partition(r"\*")
-        stripped = code_part.strip()
-        if not stripped:
-            continue
-        m_inv = _INVARIANTS_HEADER_RE.match(code_part)
-        if m_inv:
-            in_invariants = True
-            for tok in m_inv.group(1).split():
-                if tok:
-                    found.add(tok)
-            continue
-        if _CFG_SECTION_RE.match(code_part):
-            in_invariants = False
-            continue
-        if in_invariants:
-            for tok in stripped.split():
-                if tok:
-                    found.add(tok)
-    return sorted(found)
+    return sorted(set(_parse_cfg_sections(cfg_path).get("INVARIANT", [])))
 
 
 def parse_cfg_settings(cfg_path: Path) -> Dict[str, str]:
-    """Map every non-invariant .cfg section (singular name) to its normalized text."""
-    text = cfg_path.read_text(encoding="utf-8", errors="replace")
-    sections: Dict[str, str] = {}
-    name = ""
-    for line in _CFG_COMMENT_RE.sub(lambda m: m.group(1) or " ", text).split("\n"):
-        header = _CFG_SECTION_RE.match(line)
-        if header:
-            name = header.group(1)
-            if name == "PROPERTIES":
-                name = "PROPERTY"
-            elif name.endswith("S") and name != "ALIAS":
-                name = name[:-1]
-            line = line[header.end() :]
-        joined = f"{sections.get(name, '')} {line}"
-        sections[name] = _CFG_SPACE_RE.sub(lambda m: m.group(1) or " ", joined).strip()
-    for skipped in ("", "INVARIANT"):  # text before any section; pinned in 'invariants'
-        sections.pop(skipped, None)
-    if sections.get("CHECK_DEADLOCK") == "TRUE":
+    """Map every non-invariant .cfg section (singular name) to its tokens."""
+    sections = _parse_cfg_sections(cfg_path)
+    sections.pop("INVARIANT", None)  # pinned by name in 'invariants'
+    if sections.get("CHECK_DEADLOCK") == ["TRUE"]:
         del sections["CHECK_DEADLOCK"]  # TLC's default
-    return dict(sorted(sections.items()))
+    return {name: " ".join(tokens) for name, tokens in sorted(sections.items())}
 
 
 def _cfg_setting_changes(locked: Dict[str, str], live: Dict[str, str]) -> List[str]:

@@ -71,6 +71,9 @@ leaving an unregistered tracked model fails with exit code `2`. A malformed
 running `python3 -I tools/tla/kit.py lock` and committing the updated
 `tla.lock.json`, making every relaxation visible in the pull request diff.
 
+The lock does not stop a pull request that edits the lock itself. Review changes to
+`tla.lock.json` as you would a change to the specs.
+
 ## Drift Detection and PR Rules
 
 `check_spec_drift.py` links each `.tla` spec back to source code through
