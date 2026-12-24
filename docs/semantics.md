@@ -35,6 +35,8 @@ When `run_tlc.py` runs in strict mode (`--strict --coverage`, the default under
    coverage statistics section is missing, truncated, or contains zero parsed
    actions, `run_tlc.py --strict` fails closed with exit code `2` (or `1` when
    invoked outside strict coverage mode).
+   Only the block that TLC prints after its completion message counts. The
+   blocks it prints during a longer run do not.
 4. **Unrecognized coverage rows are rejected.** If TLC emits an action-shaped
    row inside the coverage table that the parser does not recognize,
    `run_tlc.py --strict` refuses to guess and fails closed with exit code `2`

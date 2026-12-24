@@ -11,6 +11,8 @@ All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are document
 ### Fixed
 
 - An `INVARIANT` inside a nested comment, or after another section on the same line, is now read the way TLC reads it.
+- `run_tlc.py` accepts the longer coverage footer that TLC prints once a run passes 300 seconds. Such a run was reported as `Incomplete or missing TLC coverage statistics block`.
+- `run_tlc.py` reads coverage only from the block after TLC's completion message. A finished run without a final block used to pass on a periodic one from the middle of the run.
 
 ## [0.2.0]
 

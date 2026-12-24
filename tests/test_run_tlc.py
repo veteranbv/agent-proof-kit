@@ -528,6 +528,87 @@ class RunTlcCoverageParserTests(unittest.TestCase):
         self.assertTrue(res.get("coverage_finding"))
         self.assertEqual(run_tlc.exit_code_for(res), 2)
 
+    def test_both_tlc_footers_close_the_coverage_block_and_nothing_else_does(
+        self,
+    ) -> None:
+        long_run_footer = [
+            "End of statistics (please note that for performance reasons large models",
+            "are best checked with coverage and cost statistics disabled).",
+        ]
+        for footer, expected in (
+            (["End of statistics."], True),
+            (long_run_footer, True),
+            (["End of statistics"], False),
+            (["End of statistics, more to come"], False),
+        ):
+            with self.subTest(footer=footer[0]):
+                stdout = "\n".join(
+                    [
+                        "TLC2 Version 2.19",
+                        "Model checking completed. No error has been found.",
+                        "The coverage statistics at 2026-01-01 00:06:00",
+                        "<Init line 5, col 1 to line 6, col 10 of module Demo>: 1:1",
+                        "<Step line 8, col 1 to line 9, col 10 of module Demo>: 2:4",
+                        *footer,
+                        "5 states generated, 3 distinct states found, 0 states left on queue.",
+                        "The depth of the complete state graph search is 2.",
+                    ]
+                )
+                complete, actions, dead, unrecognized = run_tlc.parse_coverage_output(
+                    stdout
+                )
+                self.assertEqual(complete, expected)
+                self.assertEqual([row["name"] for row in actions], ["Init", "Step"])
+                self.assertEqual((dead, unrecognized), ([], []))
+
+                res = self._run_mocked_tlc(stdout, strict=True)
+                self.assertEqual(run_tlc.exit_code_for(res), 0 if expected else 2)
+
+    def test_a_mid_run_block_never_stands_in_for_the_final_one(self) -> None:
+        mid_run = [
+            "TLC2 Version 2.19",
+            "Progress(9) at 2026-01-01 00:01:00: 9 states generated, 8 distinct",
+            "The coverage statistics at 2026-01-01 00:01:00",
+            "<Init line 5, col 1 to line 6, col 10 of module Demo>: 1:1",
+            "<Step line 8, col 1 to line 9, col 10 of module Demo>: 2:4",
+            "End of statistics.",
+        ]
+        completed = [
+            "Model checking completed. No error has been found.",
+            "5 states generated, 3 distinct states found, 0 states left on queue.",
+            "The depth of the complete state graph search is 2.",
+        ]
+        final = [
+            "The coverage statistics at 2026-01-01 00:02:00",
+            "<Init line 5, col 1 to line 6, col 10 of module Demo>: 1:1",
+            "<Step line 8, col 1 to line 9, col 10 of module Demo>: 3:7",
+            "End of statistics.",
+        ]
+
+        without_final = "\n".join(mid_run + completed)
+        self.assertEqual(
+            run_tlc.parse_coverage_output(without_final), (False, [], [], [])
+        )
+        res = self._run_mocked_tlc(without_final, strict=True)
+        self.assertEqual(res["status"], "error")
+        self.assertTrue(res.get("coverage_finding"))
+        self.assertEqual(run_tlc.exit_code_for(res), 2)
+
+        with_final = "\n".join(mid_run + completed[:1] + final + completed[1:])
+        complete, actions, _, _ = run_tlc.parse_coverage_output(with_final)
+        self.assertTrue(complete)
+        self.assertEqual([row["total"] for row in actions], [1, 7])
+        self.assertEqual(
+            run_tlc.exit_code_for(self._run_mocked_tlc(with_final, strict=True)), 0
+        )
+
+        # A run that did not complete still reports the last block TLC printed.
+        complete, actions, _, _ = run_tlc.parse_coverage_output(
+            "\n".join(mid_run + final)
+        )
+        self.assertTrue(complete)
+        self.assertEqual([row["total"] for row in actions], [1, 7])
+
     def test_unrecognized_action_shaped_row_fails_closed_exit_two(self) -> None:
         weird_row = (
             "<FutureAction line 40, col 1 to line 44, col 8 of module Demo> => 3/7"

@@ -89,6 +89,11 @@ TRACE_MARKERS = (
 UNSUPPORTED_SPEC_TE_RE = re.compile(
     r"unrecognized option:\s*-noGenerateSpecTE\b", re.IGNORECASE
 )
+SUCCESS_BANNER = "Model checking completed. No error has been found."
+COVERAGE_HEADER_PREFIX = "The coverage statistics at "
+COVERAGE_END_MARKER = "End of statistics."
+# TLC prints this footer instead, wrapped over two lines, once a run passes 300 seconds.
+COVERAGE_LONG_RUN_END_PREFIX = "End of statistics ("
 COVERAGE_ACTION_RE = re.compile(
     r"^<(?P<name>\S+)\s+line\s+(?P<line>\d+),\s+col\s+(?P<col>\d+)\s+"
     r"to\s+line\s+(?P<end_line>\d+),\s+col\s+(?P<end_col>\d+)\s+"
@@ -907,10 +912,7 @@ def parse_tlc_output(stdout: str, stderr: str, returncode: int) -> Dict[str, Any
     violated_match = VIOLATED_INV_RE.search(combined)
     violated_invariant = violated_match.group(1) if violated_match else None
 
-    if (
-        returncode == 0
-        and "Model checking completed. No error has been found." in combined
-    ):
+    if returncode == 0 and SUCCESS_BANNER in combined:
         status = "pass"
     elif (
         returncode in (150, 151)
@@ -954,8 +956,10 @@ def parse_coverage_output(
     """Extract action-level coverage rows from the final TLC coverage block.
 
     Returns (complete, actions, dead_actions, unrecognized_rows) where:
-    - complete is True only when both 'The coverage statistics at ...' and
-      'End of statistics.' appear for the final block.
+    - complete is True only when both 'The coverage statistics at ...' and an
+      'End of statistics' footer appear for the final block. After a completed
+      run that is the block below the completion banner. The blocks above it are
+      periodic snapshots and never count.
     - actions records module, action name, source location (line/col), distinct,
       and total hit counts.
     - dead_actions lists names with total == 0.
@@ -966,7 +970,9 @@ def parse_coverage_output(
     lines = output.splitlines()
     start_idx: Optional[int] = None
     for idx, line in enumerate(lines):
-        if line.startswith("The coverage statistics at "):
+        if SUCCESS_BANNER in line:
+            start_idx = None
+        elif line.startswith(COVERAGE_HEADER_PREFIX):
             start_idx = idx + 1
     if start_idx is None:
         return False, [], [], []
@@ -977,7 +983,9 @@ def parse_coverage_output(
 
     for line in lines[start_idx:]:
         stripped = line.strip()
-        if stripped == "End of statistics.":
+        if stripped == COVERAGE_END_MARKER or stripped.startswith(
+            COVERAGE_LONG_RUN_END_PREFIX
+        ):
             complete = True
             break
         if not stripped or COVERAGE_DIVIDER_RE.match(line):
