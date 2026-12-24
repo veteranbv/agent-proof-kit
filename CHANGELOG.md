@@ -2,10 +2,16 @@
 
 All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are documented in this file.
 
-## [Unreleased]
+## [0.2.1] - 2026-12-24
+
+### Changed
+
+- The default TLC is now 1.7.4. Upstream rebuilds the 1.8.0 jar in place, and the build of 2026-12-24 broke `doctor --fetch`, the TLA+ demos and the vendored `tla.yml` in 0.2.0 with a SHA-256 mismatch. The 1.7.4 jar has not changed since August 2024. 1.8.0 stays available with `--tla-version 1.8.0`, and its checksum will go stale again. TLC 1.7.4 does not know `ALIAS` or `POSTCONDITION`, so a `.cfg` that uses them needs 1.8.0.
+- TLC 1.7.4 leaves arguments out of action names, for example `CreateLock` where 1.8.0 prints `CreateLock("w2")`. Statechart views accept both forms, so existing `view.json` files keep working.
 
 ### Added
 
+- `run_tlc.py` rejects a `.cfg` with an unclosed comment, or with `;`, `?`, a backtick, a stray quote, a control character or a non-ASCII character outside comments and strings. It also rejects a string that holds a backtick, a line break or an escape other than `\n`, `\t`, `\r`, `\f`, `\\` and `\"`. TLC 1.7.4 stops reading there without an error and ignores every later setting, so a dropped `INVARIANT` looked like a pass. TLC 1.8.0 rejects these files itself, except that it can read a backtick in a string.
 - `tla.lock.json` pins the text of each `.cfg` in `cfg_text`, without comments or layout. Removing a `PROPERTY`, shrinking a constant or turning off `CHECK_DEADLOCK` now fails `verify`, and so does any other edit until you run `kit.py lock`. Older locks stay valid (`schema_version` is still 1) and print a warning. Run `kit.py lock` once after updating.
 
 ### Fixed

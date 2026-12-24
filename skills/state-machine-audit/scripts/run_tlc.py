@@ -39,7 +39,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, NoReturn, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterator, List, NoReturn, Optional, Sequence, Set, Tuple
 
 MAX_COUNTEREXAMPLE_STATES = 50
 MAX_WORKERS = 32
@@ -115,6 +115,16 @@ COVERAGE_SUBEXPR_RE = re.compile(
 COVERAGE_DIVIDER_RE = re.compile(r"^\s*[-=*_]+\s*$")
 ACTION_SHAPED_LINE_RE = re.compile(r"line\s+\d+,\s+col\s+\d+")
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+# TLC reads a .cfg as tokens. Block comments nest, `/\*` is `/\` and `*`, and `<1>INVARIANT`
+# is one word. A string counts only if 1.7.4 reads it the same way: it has these escapes, and
+# a backtick may hide the closing quote. Any other character, even an odd space or a stray
+# quote, is a token of its own, because TLC may stop reading there.
+_CFG_TOKEN_RE = re.compile(
+    r'"(?:\\[ntrf\\"]|[^"`\\\r\n])*"'
+    r"|/\\|[\\/]/|\\\*[^\r\n]*|\(\*|<-|<[\d*+]+>\w*|\w+|[^ \t\r\n]"
+)
+_CFG_COMMENT_EDGE_RE = re.compile(r"\(\*|\*\)")
+_CFG_STOP_RE = re.compile(r'\(\*|[";?`]|[^!-~]')
 
 
 class KitArgumentParser(argparse.ArgumentParser):
@@ -271,7 +281,8 @@ def fetch_tlc_jar(
                 tmp_path = None
             raise RuntimeError(
                 f"Downloaded tla2tools.jar SHA-256 mismatch for v{resolved_version}: "
-                f"expected {expected_sha}, got {actual_sha}"
+                f"expected {expected_sha}, got {actual_sha}. Upstream rebuilds the "
+                "1.8.0 jar in place. Use 1.7.4 for a file that does not change."
             )
 
         assert tmp_path is not None
@@ -867,6 +878,44 @@ def parse_counterexample(output: str) -> Tuple[List[str], bool]:
     return states, truncated
 
 
+def cfg_tokens(text: str) -> Iterator["re.Match[str]"]:
+    """Every .cfg token in order, without comments. An unclosed comment yields its `(*`."""
+    pos = depth = 0
+    opened: Optional["re.Match[str]"] = None
+    while True:
+        match = (_CFG_COMMENT_EDGE_RE if depth else _CFG_TOKEN_RE).search(text, pos)
+        if match is None:
+            if depth and opened:
+                yield opened
+            return
+        pos, token = match.end(), match.group()
+        if token == "(*":
+            opened = opened if depth else match
+            depth += 1
+        elif depth:
+            depth -= 1
+        elif not token.startswith("\\*"):
+            yield match
+
+
+def find_cfg_stop(cfg: Path) -> Optional[str]:
+    """Describe the first place where TLC 1.7.4 stops reading a .cfg without an error.
+
+    It then ignores every later setting, so a dropped INVARIANT would look like a pass.
+    """
+    text = cfg.read_text(encoding="utf-8", errors="replace")
+    for token in cfg_tokens(text):
+        is_string = len(token.group()) > 1 and token.group().startswith('"')
+        stop = None if is_string else _CFG_STOP_RE.search(token.group())
+        if stop:
+            char = stop.group()
+            shown = char if "!" <= char[0] <= "~" else f"U+{ord(char):04X}"
+            what = "unclosed comment" if char == "(*" else f"unexpected {shown}"
+            line = text.count("\n", 0, token.start()) + 1
+            return f"{cfg.name} line {line}: {what}. TLC may ignore every setting after it."
+    return None
+
+
 def extract_error_summary(output: str) -> Optional[str]:
     """Return the first meaningful diagnostic line from TLC output."""
     for line in output.splitlines():
@@ -1157,6 +1206,11 @@ def run_model_check(
         sibling_cfg = resolved_spec.with_suffix(".cfg")
         if sibling_cfg.is_file():
             resolved_cfg = sibling_cfg
+    cfg_stop = find_cfg_stop(resolved_cfg) if resolved_cfg else None
+    if cfg_stop:
+        return _error_result(
+            cfg_stop, status="syntax_error", spec=resolved_spec, config=resolved_cfg
+        )
 
     resolved_dot: Optional[Path] = None
     if dump_dot is not None:
@@ -1901,7 +1955,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--tla-version",
         type=str,
         default=None,
-        help="Pinned TLC version from tla2tools.lock.json (for example 1.8.0 or 1.7.4).",
+        help="Pinned TLC version from tla2tools.lock.json (for example 1.7.4 or 1.8.0).",
     )
     parser.add_argument(
         "--fetch-jar",

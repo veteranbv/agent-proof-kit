@@ -260,7 +260,8 @@ class RunTlcCliAndIntegrityTests(unittest.TestCase):
                 "exit 0\n",
             )
             cache_dir = tmp / "cache"
-            corrupt_jar = cache_dir / "1.8.0" / "tla2tools.jar"
+            default_version, _, _ = run_tlc.resolve_locked_release()
+            corrupt_jar = cache_dir / default_version / "tla2tools.jar"
             corrupt_jar.parent.mkdir(parents=True, exist_ok=True)
             corrupt_jar.write_bytes(b"corrupted-jar-contents")
 
@@ -295,13 +296,16 @@ class RunTlcCliAndIntegrityTests(unittest.TestCase):
             )
             self.assertEqual(result["status"], "error")
             self.assertEqual(run_tlc.exit_code_for(result), 1)
-            self.assertIn("SHA-256 mismatch", result["error_summary"])
+            # Name the jar, so that a system-wide jar cannot satisfy this test.
+            mismatch = f"SHA-256 mismatch at {corrupt_jar.resolve()}"
+            self.assertIn(mismatch, result["error_summary"])
             self.assertFalse(sentinel.exists(), "Corrupted jar must never be executed")
 
             proc = _run_cli([str(spec), "--strict"], env=env)
             self.assertEqual(proc.returncode, 1)
             payload = json.loads(proc.stdout)
             self.assertEqual(payload["status"], "error")
+            self.assertIn(mismatch, payload["error_summary"])
             self.assertFalse(sentinel.exists(), "Corrupted jar must never be executed")
 
     def test_fetch_tlc_jar_bad_digest_deletes_temp_and_leaves_cache_clean(self) -> None:
@@ -371,6 +375,55 @@ class RunTlcCliAndIntegrityTests(unittest.TestCase):
                 )
                 self.assertEqual(second["status"], "cached")
                 self.assertEqual(mock_open.call_count, 1)
+
+
+class RunTlcConfigReadTests(unittest.TestCase):
+    """TLC 1.7.4 stops at these places without an error and skips later settings."""
+
+    def _check(self, settings: str) -> Dict[str, Any]:
+        with tempfile.TemporaryDirectory(prefix="tla-test-cfg-stop-") as td:
+            spec = Path(td) / "Demo.tla"
+            spec.write_text("---- MODULE Demo ----\n====\n", encoding="utf-8")
+            spec.with_suffix(".cfg").write_text(
+                f"INIT Init\n{settings}INVARIANT Safe\n", encoding="utf-8"
+            )
+            return run_tlc.run_model_check(
+                spec=spec, prepared_backend={"ok": False, "status": "unavailable"}
+            )
+
+    def test_rejects_a_cfg_that_tlc_would_stop_reading(self) -> None:
+        cases = {
+            "INVARIANT A;\n": "line 2: unexpected ;.",
+            "\n\u00a0\n": "line 3: unexpected U+00A0.",
+            "INVARIANT na\u00efve\n": "line 2: unexpected U+00EF.",
+            "\f": "line 2: unexpected U+000C.",
+            "INVARIANT A?\n": "line 2: unexpected ?.",
+            "INVARIANT `A`\n": "line 2: unexpected `.",
+            'CONSTANT W = "open\n': 'line 2: unexpected ".',
+            'CONSTANT W = "a`b"\n': 'line 2: unexpected ".',
+            # 1.7.4 reads from one backtick to the next apostrophe, so Gone is in a string.
+            'CONSTANT W = "`"\nINVARIANT Gone\nCONSTANT V = "\'"\n': 'line 2: unexpected ".',
+            'CONSTANT W = "\\*"\n': 'line 2: unexpected ".',
+            'CONSTANT W = "a\rb"\n': 'line 2: unexpected ".',
+            "INVARIANT A\n(* open\n(* closed *)\n": "line 3: unclosed comment.",
+        }
+        for settings, expected in cases.items():
+            with self.subTest(settings):
+                result = self._check(settings)
+                self.assertEqual(run_tlc.exit_code_for(result), 1)
+                self.assertEqual(result["status"], "syntax_error")
+                self.assertIn(f"Demo.cfg {expected}", result["error_summary"])
+
+    def test_accepts_the_same_characters_in_comments_and_strings(self) -> None:
+        for settings in (
+            "\\* a; b? `c` \u00a0 \u2019 (* \n",
+            "(* a; (* \u00e9 *) ` \f *)\n",
+            'CONSTANT W = {"a;b", "\u00e9", <<1, 2>>} \\* note\r\n',
+            'CONSTANT W = "it\'s \\"\\\\ \\n (* fine"\n',
+            "CONSTANT W <- [M]Big\n\tN = -1\n",
+        ):
+            with self.subTest(settings):
+                self.assertEqual(self._check(settings)["status"], "unavailable")
 
 
 class RunTlcCoverageParserTests(unittest.TestCase):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import re
 import subprocess
 import sys
@@ -300,6 +301,22 @@ class RepoHygieneTests(unittest.TestCase):
 
                 self.assertGreater(uses_count, 0, f"Expected uses: in {rel}")
                 self.assertGreater(run_count, 0, f"Expected run: in {rel}")
+
+    def test_docs_clone_the_newest_release_in_the_changelog(self) -> None:
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        newest = re.findall(r"(?m)^## \[(\d+\.\d+\.\d+)\]", changelog)[0]
+        for name in ("README.md", "docs/adopting.md"):
+            text = (REPO_ROOT / name).read_text(encoding="utf-8")
+            tags = re.findall(r"git clone --branch (\S+)", text)
+            self.assertEqual(tags, [f"v{newest}"], name)
+
+    def test_default_tlc_is_not_the_release_that_upstream_rebuilds(self) -> None:
+        lock = json.loads((TOOLS_DIR / "tla2tools.lock.json").read_text("utf-8"))
+        self.assertEqual(lock["version"], "1.7.4")
+        self.assertEqual(
+            lock["tested_versions"]["1.7.4"],
+            {"url": lock["url"], "sha256": lock["sha256"]},
+        )
 
     def test_golden_expected_charts_match_fresh_statechart_output(self) -> None:
         run_tlc = _load_run_tlc()

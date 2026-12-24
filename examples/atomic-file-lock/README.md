@@ -58,16 +58,16 @@ Error: The behavior up to this point is:
 State 1: <Initial predicate>
 /\ lockHeld = FALSE
 /\ pc = [w1 |-> "idle", w2 |-> "idle"]
-State 2: <CheckFree("w1")>
+State 2: <CheckFree>
 /\ lockHeld = FALSE
 /\ pc = [w1 |-> "checked", w2 |-> "idle"]
-State 3: <CheckFree("w2")>
+State 3: <CheckFree>
 /\ lockHeld = FALSE
 /\ pc = [w1 |-> "checked", w2 |-> "checked"]
-State 4: <CreateLock("w1")>
+State 4: <CreateLock>
 /\ lockHeld = TRUE
 /\ pc = [w1 |-> "inside", w2 |-> "checked"]
-State 5: <CreateLock("w2")>
+State 5: <CreateLock>
 /\ lockHeld = TRUE
 /\ pc = [w1 |-> "inside", w2 |-> "inside"]
 ```
