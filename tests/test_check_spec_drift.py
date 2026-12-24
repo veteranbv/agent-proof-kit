@@ -258,6 +258,9 @@ class CheckSpecDriftTests(unittest.TestCase):
     def test_image_tags_and_directories_are_not_file_references(self) -> None:
         for comment in (
             "Runs in library/node:20-alpine",
+            "Runs in library/node:20",
+            "Runs in docker.io/library/python:3.12",
+            "Listens on localhost/app:5000",
             "Everything in src/lib is modeled",
             "Everything in src/lib/... is modeled",
         ):
@@ -265,6 +268,139 @@ class CheckSpecDriftTests(unittest.TestCase):
                 code, row = self._check_comment(comment)
                 self.assertEqual((code, row["anchor_count"]), (0, 1), row)
                 self.assertEqual(row["covered_files"], ["src/lib/x.py"])
+
+    def test_missing_file_is_reported_unless_it_looks_like_an_image(self) -> None:
+        for comment in (
+            "At src/Makefile:3",
+            "At src/lib/Makefile:3",
+            "At gone/Main.kt:3",
+        ):
+            with self.subTest(comment=comment):
+                code, row = self._check_comment(comment)
+                self.assertEqual((code, len(row["broken_anchors"])), (2, 1), row)
+
+    def test_anchor_into_a_folder_deleted_later_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-folder-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "deploy").mkdir()
+            (repo / "deploy" / "Caddyfile").write_text("a\n", encoding="utf-8")
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            (repo / "App.tla").write_text(
+                "---- MODULE App ----\n\\* app.py:1\n\\* deploy/Caddyfile:1\n====\n",
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Add spec")
+            _git(repo, "rm", "-r", "deploy")
+            _commit_all(repo, "Delete the folder")
+            proc = _run_cli(["--repo", str(repo), "--strict"])
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            row = json.loads(proc.stdout)["specs"][0]
+            self.assertEqual(
+                [b["ref"] for b in row["broken_anchors"]], ["deploy/Caddyfile:1"]
+            )
+
+    def test_spec_edit_does_not_hide_an_anchor_into_a_deleted_folder(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-hidden-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "deploy").mkdir()
+            (repo / "deploy" / "Caddyfile").write_text("a\n", encoding="utf-8")
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            spec = repo / "App.tla"
+            text = (
+                "---- MODULE App ----\n\\* app.py:1\n\\* deploy/Caddyfile:1\n"
+                "Init == x = 0\n====\n"
+            )
+            spec.write_text(text, encoding="utf-8")
+            _commit_all(repo, "Add spec")
+            _git(repo, "checkout", "-b", "change")
+            _git(repo, "rm", "-r", "deploy")
+            spec.write_text(text.replace("x = 0", "x = 1"), encoding="utf-8")
+            _commit_all(repo, "Edit the spec and delete the folder")
+            for extra in ([], ["--pr-base", "main"]):
+                proc = _run_cli(["--repo", str(repo), "--strict", *extra])
+                self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                row = json.loads(proc.stdout)["specs"][0]
+                self.assertEqual(
+                    [b["ref"] for b in row["broken_anchors"]], ["deploy/Caddyfile:1"]
+                )
+
+    def test_anchor_into_a_folder_that_is_not_committed_yet_is_checked(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-staged-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            (repo / "App.tla").write_text(
+                "---- MODULE App ----\n\\* app.py:1\n\\* deploy/Makefile:99\n====\n",
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Add spec")
+
+            def check() -> tuple[int, list[str]]:
+                proc = _run_cli(["--repo", str(repo), "--strict"])
+                row = json.loads(proc.stdout)["specs"][0]
+                return proc.returncode, [b["reason"] for b in row["broken_anchors"]]
+
+            self.assertEqual(check(), (0, []))
+            target = repo / "deploy" / "Makefile"
+            target.parent.mkdir()
+            target.write_text("all:\n", encoding="utf-8")
+            on_disk = check()
+            self.assertEqual(on_disk, (2, ["file is not tracked by git"]))
+            _git(repo, "add", "deploy")
+            staged = check()
+            self.assertEqual(staged[0], 2)
+            self.assertIn("line", staged[1][0])
+            target.unlink()
+            target.parent.rmdir()
+            self.assertEqual(check(), (2, ["file missing or outside repo"]))
+
+    def test_anchor_into_a_folder_added_after_the_pin_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-newer-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            pin = _commit_all(repo, "Base")
+            (repo / "deploy").mkdir()
+            (repo / "deploy" / "Caddyfile").write_text("a\n", encoding="utf-8")
+            (repo / "App.tla").write_text(
+                f"---- MODULE App ----\n\\* @sync-commit: {pin}\n"
+                "\\* app.py:1\n\\* deploy/Makefile:1\n====\n",
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Add spec and folder")
+            proc = _run_cli(["--repo", str(repo), "--strict"])
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            row = json.loads(proc.stdout)["specs"][0]
+            self.assertEqual(
+                [b["ref"] for b in row["broken_anchors"]], ["deploy/Makefile:1"]
+            )
+
+    def test_pr_mode_counts_a_space_inside_a_string_as_an_update(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-string-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            code, spec = repo / "app.py", repo / "App.tla"
+            text = (
+                '---- MODULE App ----\n\\* app.py:1 "c d"\n(* (* x *) "e f" *)\n'
+                '(* 5" wide *) Init == s = "a b" \\* 5" wide\n====\n'
+            )
+            code.write_text("S = 'a b'\n", encoding="utf-8")
+            spec.write_text(text, encoding="utf-8")
+            _commit_all(repo, "Add spec")
+            _git(repo, "checkout", "-b", "change")
+            code.write_text("S = 'ab'\n", encoding="utf-8")
+            for new, expected in (
+                (text.replace('s = "a b"', 's  =  "a b"'), 2),
+                (text.replace('"c d"', '"cd"'), 2),
+                (text.replace('"e f"', '"ef"'), 2),
+                (text.replace('"a b"', '"ab"'), 0),
+            ):
+                spec.write_text(new, encoding="utf-8")
+                _commit_all(repo, "Edit")
+                proc = _run_cli(["--repo", str(repo), "--strict", "--pr-base", "main"])
+                self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
 
     def test_file_named_in_a_comment_and_deleted_later_is_reported(self) -> None:
         with tempfile.TemporaryDirectory(prefix="tla-drift-gone-") as td:
