@@ -6,7 +6,7 @@ Instructions for coding agents working in `agent-proof-kit`.
 
 - Edit Python verification code under `tools/tla/` only. Never edit files inside `skills/*/scripts/` by hand. After changing `tools/tla/`, run `python3 -I tools/tla/kit.py sync-skills` to refresh bundled skill copies.
 - Keep `.github/workflows/tla.yml` byte-identical to `templates/workflows/tla.yml`. Edit both together whenever the workflow changes.
-- Run `python3 -I tools/tla/kit.py lock` whenever you intentionally add, rename, or remove TLA+ models, `Next` actions, `INVARIANTS`, or `helper_modules`, then commit the updated `tla.lock.json`.
+- Run `python3 -I tools/tla/kit.py lock` whenever you intentionally add, rename, or remove TLA+ models, `Next` actions, `INVARIANTS`, other `.cfg` settings, or `helper_modules`, then commit the updated `tla.lock.json`.
 - Omit `@sync-commit:` in in-repo `.tla` files so GitHub squash-merge does not break `main` after merge. Use repo-relative `file:line` anchors (for example `\* examples/atomic-file-lock/lock.py:42`), never bare basenames.
 - Keep every relative link inside `skills/<name>/` self-contained within `skills/<name>/` (no `../` links across skill folders).
 - Keep all workflows SHA-pinned with top-level `permissions: {}` and zero `${{ }}` expression interpolation inside `run:` blocks.

@@ -280,7 +280,7 @@ AGENTS_GUIDANCE_BLOCK = _render_agents_guidance_block(ALL_LAYERS)
 _BLOCK_COMMENT_RE = re.compile(r"\(\*.*?\*\)", re.DOTALL)
 _INVARIANTS_HEADER_RE = re.compile(r"^\s*INVARIANTS?\b(.*)$")
 _CFG_SECTION_RE = re.compile(
-    r"^\s*(?:INIT|NEXT|SPECIFICATION|INVARIANT|INVARIANTS|PROPERTY|PROPERTIES|"
+    r"^\s*(INIT|NEXT|SPECIFICATION|INVARIANT|INVARIANTS|PROPERTY|PROPERTIES|"
     r"CONSTANT|CONSTANTS|CONSTRAINT|CONSTRAINTS|ACTION_CONSTRAINT|"
     r"ACTION_CONSTRAINTS|SYMMETRY|VIEW|CHECK_DEADLOCK|ALIAS|POSTCONDITION|"
     r"TERMINAL)\b"
@@ -321,6 +321,41 @@ def parse_cfg_invariants(cfg_path: Path) -> List[str]:
                 if tok:
                     found.add(tok)
     return sorted(found)
+
+
+def parse_cfg_settings(cfg_path: Path) -> Dict[str, str]:
+    """Map every non-invariant .cfg section (singular name) to its normalized text."""
+    text = cfg_path.read_text(encoding="utf-8", errors="replace")
+    sections: Dict[str, List[str]] = {}
+    current: List[str] = []
+    for raw_line in _BLOCK_COMMENT_RE.sub("", text).splitlines():
+        code_part, _, _ = raw_line.partition(r"\*")
+        header = _CFG_SECTION_RE.match(code_part)
+        if header:
+            name = header.group(1)
+            if name == "PROPERTIES":
+                name = "PROPERTY"
+            elif name.endswith("S") and name != "ALIAS":
+                name = name[:-1]
+            current = sections.setdefault(name, [])
+            code_part = code_part[header.end() :]
+        current.extend(code_part.split())
+    sections.pop("INVARIANT", None)  # pinned by name in 'invariants'
+    if sections.get("CHECK_DEADLOCK") == ["TRUE"]:
+        del sections["CHECK_DEADLOCK"]  # TLC's default
+    return {name: " ".join(toks) for name, toks in sorted(sections.items())}
+
+
+def _cfg_setting_changes(locked: Dict[str, str], live: Dict[str, str]) -> List[str]:
+    """List differences that can weaken a check. An added PROPERTY is not one."""
+    changes: List[str] = []
+    for name in sorted(set(locked) | set(live)):
+        old, new = locked.get(name), live.get(name)
+        if name == "PROPERTY" and set((old or "").split()) <= set((new or "").split()):
+            continue
+        if old != new:
+            changes.append(f"{name} (locked={old!r}, live={new!r})")
+    return changes
 
 
 def _atomic_write_text(dest: Path, content: str) -> None:
@@ -1692,6 +1727,7 @@ def _build_lock_from_tlc_run(
             "cfg": cfg_rel,
             "invariants": invariants,
             "actions": actions,
+            "cfg_settings": parse_cfg_settings(repo / cfg_rel),
         }
 
     helpers_sorted = sorted(
@@ -1746,6 +1782,11 @@ def _diff_lock_dicts(
             diffs.append(
                 f"{spec}: actions differ (locked={a.get('actions')}, "
                 f"live={e.get('actions')})"
+            )
+        if e.get("cfg_settings") != a.get("cfg_settings"):
+            diffs.append(
+                f"{spec}: cfg_settings differ (locked={a.get('cfg_settings')}, "
+                f"live={e.get('cfg_settings')})"
             )
     return diffs
 
@@ -1935,10 +1976,21 @@ def _validate_lock_schema(
                 None,
                 f"{lock_path}: lock entry for {spec_rel!r} must have a string list 'actions'.",
             )
+        # Optional: locks written by 0.2.0 or older do not have it.
+        settings = entry.get("cfg_settings")
+        if "cfg_settings" in entry and (
+            not isinstance(settings, dict)
+            or not all(isinstance(val, str) for val in settings.values())
+        ):
+            return (
+                None,
+                f"{lock_path}: lock entry for {spec_rel!r} must have a string map 'cfg_settings'.",
+            )
         validated[spec_rel] = {
             "cfg": cfg,
             "invariants": list(invariants),
             "actions": list(actions),
+            "cfg_settings": settings,
         }
     return validated, None
 
@@ -2008,7 +2060,9 @@ def reconcile_lock(
     cfg_mismatches: List[Dict[str, str]] = []
     missing_actions: Dict[str, List[str]] = {}
     missing_invariants: Dict[str, List[str]] = {}
+    changed_settings: Dict[str, List[str]] = {}
     findings: List[str] = []
+    warnings: List[str] = []
 
     for spec_rel in deleted_models:
         findings.append(f"locked model was deleted or missing: {spec_rel}")
@@ -2038,6 +2092,21 @@ def reconcile_lock(
                     f"{spec_rel}: locked invariant(s) removed from {live_cfg}: "
                     + ", ".join(dropped_invs)
                 )
+            if lock_entry["cfg_settings"] is None:
+                warnings.append(
+                    f"{spec_rel}: this lock does not pin PROPERTY, CONSTANT or "
+                    "CHECK_DEADLOCK; run 'python3 -I tools/tla/kit.py lock' to add them"
+                )
+            else:
+                changes = _cfg_setting_changes(
+                    lock_entry["cfg_settings"], parse_cfg_settings(repo / live_cfg)
+                )
+                if changes:
+                    changed_settings[spec_rel] = changes
+                    findings.append(
+                        f"{spec_rel}: locked setting(s) changed in {live_cfg}: "
+                        + "; ".join(changes)
+                    )
 
         locked_acts: List[str] = list(lock_entry["actions"])
         if "actions" in live_model:
@@ -2069,6 +2138,8 @@ def reconcile_lock(
         "cfg_mismatches": cfg_mismatches,
         "missing_actions": missing_actions,
         "missing_invariants": missing_invariants,
+        "changed_settings": changed_settings,
+        "warnings": warnings,
         "findings": findings,
     }
     return report, (2 if findings else 0)
@@ -2200,6 +2271,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
         print(f"status: {lock_payload['status']} ({lock_path.name})")
         for item in lock_payload.get("findings") or []:
             print(f"  - {item}")
+        for item in lock_payload.get("warnings") or []:
+            print(f"  warning: {item}")
         if lock_payload.get("error"):
             print(f"  error: {lock_payload['error']}")
         if untracked_tla:

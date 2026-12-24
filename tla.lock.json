@@ -15,7 +15,11 @@
         "AtomicFileLock.AllDone",
         "AtomicFileLock.Init",
         "AtomicFileLock.Release"
-      ]
+      ],
+      "cfg_settings": {
+        "CONSTANT": "Workers = {\"w1\", \"w2\"}",
+        "SPECIFICATION": "Spec"
+      }
     },
     "examples/service-reload-rollback/ServiceReloadRollback.tla": {
       "cfg": "examples/service-reload-rollback/ServiceReloadRollback.cfg",
@@ -34,7 +38,11 @@
         "ServiceReloadRollback.Rollback",
         "ServiceReloadRollback.StartReload",
         "ServiceReloadRollback.Stopped"
-      ]
+      ],
+      "cfg_settings": {
+        "CONSTANT": "Configs = {\"v1\", \"v2\"} InitialConfig = \"v1\" None = \"none\"",
+        "SPECIFICATION": "Spec"
+      }
     }
   }
 }

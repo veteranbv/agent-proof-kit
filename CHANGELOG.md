@@ -2,6 +2,12 @@
 
 All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `tla.lock.json` pins every non-invariant `.cfg` section in `cfg_settings`, so removing a `PROPERTY`, shrinking a constant or turning off `CHECK_DEADLOCK` fails `verify`. Older locks stay valid (`schema_version` is still 1) and print a warning. Run `kit.py lock` once after updating.
+
 ## [0.2.0]
 
 Broadened from a TLA+-only starter kit into `agent-proof-kit`, a modular four-layer deterministic verification harness for coding agents.

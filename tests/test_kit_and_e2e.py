@@ -188,6 +188,94 @@ class KitDemoAndLockTests(unittest.TestCase):
         self.assertEqual(payload["models_count"], 2)
         self.assertEqual(payload["diffs"], [])
 
+    def test_cfg_settings_are_read_from_every_section_form(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-cfg-settings-") as td:
+            cfg = Path(td) / "M.cfg"
+            cfg.write_text(
+                "(* PROPERTY Hidden\n*)\nSPECIFICATION Spec\nINVARIANTS\n  Safe\n"
+                "CONSTRAINTS Bound\nCONSTANT\n  A = 1 \\* note\nCONSTANTS B = 2\n"
+                "ALIAS View\nCHECK_DEADLOCK\n  TRUE\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                kit.parse_cfg_settings(cfg),
+                {
+                    "ALIAS": "View",
+                    "CONSTANT": "A = 1 B = 2",
+                    "CONSTRAINT": "Bound",
+                    "SPECIFICATION": "Spec",
+                },
+            )
+
+    def test_lock_pins_cfg_settings_and_accepts_older_locks(self) -> None:
+        def edit(repo: Path, rel: str, old: str, new: str) -> None:
+            path = repo / rel
+            text = path.read_text(encoding="utf-8")
+            self.assertIn(old, text)
+            path.write_text(text.replace(old, new), encoding="utf-8")
+
+        def verify(repo: Path) -> Any:
+            _commit_all(repo, "Edit")
+            proc = _run_kit(["verify", "--repo", str(repo), "--json"])
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["tlc"]["status"], "pass", proc.stdout)
+            return proc.returncode, payload["lock"]
+
+        cfg, spec = "specs/ModelA.cfg", "specs/ModelA.tla"
+        with tempfile.TemporaryDirectory(prefix="tla-lock-settings-") as td:
+            base = Path(td) / "base"
+            _create_two_model_repo(base)
+            edit(base, spec, "VARIABLE state\n", "CONSTANT Cap\nVARIABLE state\n")
+            edit(base, spec, "====\n", "Stays == [][SafeState]_state\n====\n")
+            with (base / cfg).open("a", encoding="utf-8") as handle:
+                handle.write("CONSTANTS\n  Cap = 2 \\* bound\nPROPERTIES Stays\n")
+            proc = _run_kit(["lock", "--repo", str(base), "--json"])
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            lock = json.loads((base / "tla.lock.json").read_text(encoding="utf-8"))
+            self.assertEqual(lock["schema_version"], 1)
+            self.assertEqual(
+                lock["models"][spec]["cfg_settings"],
+                {"CONSTANT": "Cap = 2", "PROPERTY": "Stays", "SPECIFICATION": "Spec"},
+            )
+
+            for label, old, new, changed in (
+                ("property", "PROPERTIES Stays\n", "", "PROPERTY"),
+                ("constant", "Cap = 2", "Cap = 1", "CONSTANT"),
+                (
+                    "deadlock",
+                    "Cap = 2",
+                    "Cap = 2\nCHECK_DEADLOCK FALSE",
+                    "CHECK_DEADLOCK",
+                ),
+                (
+                    "harmless",
+                    "PROPERTIES Stays",
+                    "CHECK_DEADLOCK TRUE\nPROPERTY\n  SafeState Stays",
+                    "",
+                ),
+            ):
+                with self.subTest(label):
+                    repo = Path(td) / label
+                    shutil.copytree(base, repo)
+                    edit(repo, cfg, old, new)
+                    code, report = verify(repo)
+                    self.assertEqual(code, 2 if changed else 0, report)
+                    found = report["changed_settings"].get(spec, [])
+                    self.assertEqual(
+                        [item.split(" ")[0] for item in found],
+                        [changed] if changed else [],
+                    )
+
+            # A lock from 0.2.0 still verifies, with a warning per model.
+            for entry in lock["models"].values():
+                del entry["cfg_settings"]
+            (base / "tla.lock.json").write_text(json.dumps(lock), encoding="utf-8")
+            code, report = verify(base)
+            self.assertEqual((code, len(report["warnings"])), (0, 2), report)
+            lock["models"][spec]["cfg_settings"] = {"PROPERTY": 1}
+            (base / "tla.lock.json").write_text(json.dumps(lock), encoding="utf-8")
+            self.assertEqual(verify(base)[0], 1)
+
     def test_lock_enforcement_catches_delete_action_invariant_and_unregistered(
         self,
     ) -> None:
