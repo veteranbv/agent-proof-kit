@@ -13,7 +13,8 @@ All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are document
 - An `INVARIANT` inside a nested comment, or after another section on the same line, is now read the way TLC reads it.
 - `run_tlc.py` accepts the longer coverage footer that TLC prints once a run passes 300 seconds. Such a run was reported as `Incomplete or missing TLC coverage statistics block`.
 - `check_spec_drift.py` covers a file named at the end of a sentence (`Models src/app.py.`) and checks an anchor whatever follows its line number (`src/app.py:12-ish`). Both were ignored without a message.
-- `check_spec_drift.py` no longer reports an existing directory named in a comment as a deleted file.
+- `check_spec_drift.py` no longer reports an existing directory named in a comment as a deleted file, or an image such as `library/node:20` as a missing one.
+- `check_spec_drift.py --pr-base` counts a changed space inside a string as a spec update.
 - `run_tlc.py` reads coverage only from the block after TLC's completion message. A finished run without a final block used to pass on a periodic one from the middle of the run.
 
 ## [0.2.0]
