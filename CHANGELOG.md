@@ -2,7 +2,7 @@
 
 All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are documented in this file.
 
-## [Unreleased]
+## [0.2.2] - 2026-12-24
 
 ### Fixed
 
@@ -10,6 +10,9 @@ All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are document
 - `init` keeps an `AGENTS.md` that links to another file in the repository, such as `CLAUDE.md`, and writes to that file. It used to replace the link with a copy. A link that leaves the repository is an error.
 - `init` keeps Windows line endings and the permissions of `AGENTS.md`. `AGENTS.md`, `.vendor-manifest.json` and `tla.lock.json` were readable only by their owner after each write.
 - `init` and `install-skills` check for a file or a broken link in place of a directory before they write anything. They used to stop halfway with a traceback, as `init` did on an `AGENTS.md` that is not UTF-8.
+- `statechart.py` no longer writes a chart that Mermaid cannot parse. A label with `::`, or one that ended in a colon because the last variable was an empty string, broke the whole diagram. A label with `direction LR` made Mermaid drop the arrow.
+- `statechart.py` shows an empty string as `''` instead of a blank label, and a function such as `(w1 :> "no" @@ w2 :> "yes")` as `(w1 = 'no', w2 = 'yes')`. If you commit charts with such labels, generate them again.
+- `statechart.py` stops with an error if `--vars` or `vars` in the view names a variable the spec does not have. It used to draw a single state called `?` and report a pass.
 
 ## [0.2.1] - 2026-12-24
 

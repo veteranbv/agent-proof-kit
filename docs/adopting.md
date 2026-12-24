@@ -16,7 +16,7 @@ Clone a pinned release tag of `agent-proof-kit` and run `init` against your
 target repository:
 
 ```sh
-git clone --branch v0.2.1 --depth 1 https://github.com/veteranbv/agent-proof-kit.git /tmp/agent-proof-kit
+git clone --branch v0.2.2 --depth 1 https://github.com/veteranbv/agent-proof-kit.git /tmp/agent-proof-kit
 
 # Install all four layers (default: tla,pbt,verify,guardrails)
 /tmp/agent-proof-kit/bin/proof-kit init /path/to/your-repo
