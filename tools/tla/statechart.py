@@ -431,6 +431,15 @@ def load_view(path: Optional[Path]) -> Dict[str, Any]:
     return data
 
 
+def _view_label(action: str, labels: Dict[str, str]) -> str:
+    """TLC 1.8.0 calls an edge `Take("w1")` and 1.7.4 calls it `Take`. A view may use either."""
+    name = action.split("(", 1)[0]
+    if action == name and name not in labels:
+        shared = {v for k, v in labels.items() if k.split("(", 1)[0] == name}
+        return shared.pop() if len(shared) == 1 else action
+    return labels.get(action, labels.get(name, action))
+
+
 def _sanitize_mermaid_text(text: str) -> str:
     """Sanitize TLA+ syntax so Mermaid stateDiagram-v2 parses labels cleanly."""
     cleaned = (
@@ -831,7 +840,10 @@ def compile_statechart(
                 src_fp = _state_fingerprint(nodes.get(src, {}))
                 dst_fp = _state_fingerprint(nodes.get(dst, {}))
                 on_bug_path = (src_fp, dst_fp) in bug_path_transitions
-                if raw_act in hide_actions and not on_bug_path:
+                if not on_bug_path and hide_actions & {
+                    raw_act,
+                    raw_act.split("(", 1)[0],
+                }:
                     hidden_used.add(raw_act)
                     continue
                 sk = node_to_key.get(src)
@@ -840,7 +852,7 @@ def compile_statechart(
                     continue
                 if sk == dk and not on_bug_path:
                     continue
-                act_label = action_labels.get(raw_act, raw_act)
+                act_label = _view_label(raw_act, action_labels)
                 proj_edges[(sk, dk, act_label)] = True
 
             fp_to_keys: Dict[Tuple[Tuple[str, str], ...], Set[str]] = {}
@@ -855,7 +867,7 @@ def compile_statechart(
                     dst_st = steps_by_num.get(loop["to_step"])
                     if src_st is None or dst_st is None:
                         continue
-                    loop_act = action_labels.get(loop["action"], loop["action"])
+                    loop_act = _view_label(loop["action"], action_labels)
                     for sk in fp_to_keys.get(_state_fingerprint(src_st), ()):
                         for dk in fp_to_keys.get(_state_fingerprint(dst_st), ()):
                             proj_edges[(sk, dk, loop_act)] = True
@@ -894,7 +906,7 @@ def compile_statechart(
                         entry["broken_rules"].update(broken_here)
                         entry["mark"] = "mayBreak" if over_budget else "breaks"
                     if prev_key is not None:
-                        act = action_labels.get(step["action"], step["action"])
+                        act = _view_label(step["action"], action_labels)
                         proj_edges[(prev_key, bucket_key, act)] = True
                     step_keys[step["step"]] = bucket_key
                     prev_key = bucket_key
@@ -902,7 +914,7 @@ def compile_statechart(
                     src_key = step_keys.get(loop["from_step"])
                     dst_key = step_keys.get(loop["to_step"])
                     if src_key is not None and dst_key is not None:
-                        loop_act = action_labels.get(loop["action"], loop["action"])
+                        loop_act = _view_label(loop["action"], action_labels)
                         proj_edges[(src_key, dst_key, loop_act)] = True
         elif over_budget:
             chart_mode = "omitted_over_budget"
@@ -1087,7 +1099,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--tla-version",
         type=str,
         default=None,
-        help="Pinned TLC version from tla2tools.lock.json (for example 1.8.0 or 1.7.4).",
+        help="Pinned TLC version from tla2tools.lock.json (for example 1.7.4 or 1.8.0).",
     )
     parser.add_argument(
         "--jar-sha256",

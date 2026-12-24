@@ -277,10 +277,6 @@ def _detect_existing_layers_and_skills(
 
 AGENTS_GUIDANCE_BLOCK = _render_agents_guidance_block(ALL_LAYERS)
 
-# TLC reads a .cfg as tokens. Block comments nest, and strings are kept whole. Any other
-# character, even an odd space, is a token of its own, because TLC may stop reading there.
-_CFG_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|\\\*[^\r\n]*|\(\*|<-|\w+|[^ \t\r\n]')
-_CFG_COMMENT_EDGE_RE = re.compile(r"\(\*|\*\)")
 _CFG_KEYWORDS = frozenset(
     "INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY PROPERTIES CONSTANT CONSTANTS "
     "CONSTRAINT CONSTRAINTS ACTION_CONSTRAINT ACTION_CONSTRAINTS SYMMETRY VIEW ALIAS "
@@ -298,18 +294,7 @@ class KitArgumentParser(argparse.ArgumentParser):
 
 def _cfg_tokens(cfg_path: Path) -> Iterator[str]:
     text = cfg_path.read_text(encoding="utf-8", errors="replace")
-    pos = depth = 0
-    while True:
-        match = (_CFG_COMMENT_EDGE_RE if depth else _CFG_TOKEN_RE).search(text, pos)
-        if match is None:
-            return
-        pos, token = match.end(), match.group()
-        if token == "(*":
-            depth += 1
-        elif depth:
-            depth -= 1
-        elif not token.startswith("\\*"):
-            yield token
+    return (token.group() for token in run_tlc.cfg_tokens(text))
 
 
 def parse_cfg_invariants(cfg_path: Path) -> List[str]:

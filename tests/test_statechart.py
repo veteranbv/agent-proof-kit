@@ -281,6 +281,64 @@ class StatechartUnitTests(unittest.TestCase):
                 self.assertNotIn("<", line)
                 self.assertNotIn(">", line)
 
+    def test_view_labels_match_actions_with_and_without_arguments(self) -> None:
+        with_args = {'Take("a")': "take", 'Take("b")': "take"}
+        per_worker = {'Take("a")': "a takes", 'Take("b")': "b takes"}
+        for action, labels, expected in (
+            ('Take("a")', with_args, "take"),
+            ("Take", with_args, "take"),
+            ("Take", {"Take": "take"}, "take"),
+            ('Take("a")', {"Take": "take"}, "take"),
+            ('Take("b")', per_worker, "b takes"),
+            ('Take("b")', {"Take": "take", 'Take("b")': "b takes"}, "b takes"),
+            # The label depends on an argument that TLC 1.7.4 does not print.
+            ("Take", per_worker, "Take"),
+            ('Take("c")', with_args, 'Take("c")'),
+            ("Taken", {"Take": "take"}, "Taken"),
+        ):
+            with self.subTest(action=action, labels=labels):
+                self.assertEqual(statechart._view_label(action, labels), expected)
+
+    def test_view_hides_an_action_by_name_or_by_exact_call(self) -> None:
+        class _FakeTlc:
+            @staticmethod
+            def run_model_check(**kwargs: Any) -> Dict[str, Any]:
+                dump_dot: Optional[Path] = kwargs.get("dump_dot")
+                if dump_dot is not None:
+                    dump_dot.write_text(
+                        "digraph DiskGraph {\n"
+                        '  1 [label="/\\\\ phase = \\"init\\"", style = filled];\n'
+                        '  2 [label="/\\\\ phase = \\"done\\""];\n'
+                        '  1 -> 2 [label="Take(\\"a\\")"];\n'
+                        '  1 -> 2 [label="Take(\\"b\\")"];\n'
+                        "}\n",
+                        encoding="utf-8",
+                    )
+                return {
+                    "status": "pass",
+                    "states_generated": 3,
+                    "distinct_states": 2,
+                    "depth": 1,
+                    "dead_actions": [],
+                    "counterexample": [],
+                }
+
+        for hidden, expected in (
+            ("Take", ['Take("a")', 'Take("b")']),
+            ('Take("a")', ['Take("a")']),
+            ("Tak", []),
+        ):
+            with self.subTest(hidden), tempfile.TemporaryDirectory() as td:
+                spec, cfg = _write_dummy_spec(Path(td))
+                summary = statechart.compile_statechart(
+                    spec=spec,
+                    config=cfg,
+                    out_dir=Path(td) / "out",
+                    view={"hide_actions": [hidden]},
+                    run_tlc_mod=_FakeTlc,
+                )
+                self.assertEqual(summary["hidden_actions"], expected)
+
     def test_emits_unmatched_violation_endpoints_warning(self) -> None:
         with tempfile.TemporaryDirectory(prefix="tla-sc-unmatched-") as td:
             tmp = Path(td)

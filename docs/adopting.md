@@ -16,7 +16,7 @@ Clone a pinned release tag of `agent-proof-kit` and run `init` against your
 target repository:
 
 ```sh
-git clone --branch v0.2.0 --depth 1 https://github.com/veteranbv/agent-proof-kit.git /tmp/agent-proof-kit
+git clone --branch v0.2.1 --depth 1 https://github.com/veteranbv/agent-proof-kit.git /tmp/agent-proof-kit
 
 # Install all four layers (default: tla,pbt,verify,guardrails)
 /tmp/agent-proof-kit/bin/proof-kit init /path/to/your-repo
@@ -64,6 +64,12 @@ python3 -I tools/tla/kit.py doctor --fetch
 `doctor --fetch` verifies the downloaded jar against
 `tools/tla/tla2tools.lock.json` before saving it in the local cache. The jar is
 never committed to Git.
+
+The default is TLC 1.7.4, a release file that does not change. If a `.cfg` needs
+`ALIAS` or `POSTCONDITION`, pass `--tla-version 1.8.0` to `doctor --fetch` and to
+`verify`, in `.github/workflows/tla.yml` too. Upstream rebuilds that jar in place
+whenever its `master` branch changes. The download then fails the checksum until a
+newer kit release pins the new build.
 
 ### Wire Into Node/TypeScript or Python
 

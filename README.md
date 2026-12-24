@@ -62,7 +62,7 @@ broken-variant demos to watch TLC catch a lock race and deterministic PBT
 catch an overlapping-secret redaction tail leak:
 
 ```sh
-git clone --branch v0.2.0 --depth 1 https://github.com/veteranbv/agent-proof-kit.git
+git clone --branch v0.2.1 --depth 1 https://github.com/veteranbv/agent-proof-kit.git
 cd agent-proof-kit
 ./bin/proof-kit doctor --fetch
 ./bin/proof-kit demo --example atomic-file-lock --broken
@@ -79,7 +79,7 @@ $ ./bin/proof-kit demo --example atomic-file-lock --broken
     /\ lockHeld = FALSE
     /\ pc = [w1 |-> "idle", w2 |-> "idle"]
     ...
-    State 5: <CreateLock("w2") line 32, col 5 to line 34, col 40 of module AtomicFileLock>
+    State 5: <CreateLock line 32, col 5 to line 34, col 40 of module AtomicFileLock>
     /\ lockHeld = TRUE
     /\ pc = [w1 |-> "inside", w2 |-> "inside"]
   --- Mermaid stateDiagram-v2 ---

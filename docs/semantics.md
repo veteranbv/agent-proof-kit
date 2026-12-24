@@ -28,6 +28,9 @@ When `run_tlc.py` runs in strict mode (`--strict --coverage`, the default under
    the runner hashes the resolved `tla2tools.jar` and compares its SHA-256
    digest against `tools/tla/tla2tools.lock.json` (or `--jar-sha256`), unless
    `--allow-unpinned-jar` is passed explicitly. Any mismatch exits `1`.
+   TLC 1.7.4 also stops reading a `.cfg` at some characters without an error and
+   ignores the settings after them. The runner rejects such a file first, with
+   the line number and exit code `1`.
 2. **Deadlock checking stays enabled.** Deadlock detection runs by default.
    Legitimate terminal states should use an explicit `Terminated` stutter
    action instead of disabling deadlock checks globally.

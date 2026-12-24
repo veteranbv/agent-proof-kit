@@ -373,6 +373,49 @@ class RunTlcCliAndIntegrityTests(unittest.TestCase):
                 self.assertEqual(mock_open.call_count, 1)
 
 
+class RunTlcConfigReadTests(unittest.TestCase):
+    """TLC 1.7.4 stops at these places without an error and skips later settings."""
+
+    def _check(self, settings: str) -> Dict[str, Any]:
+        with tempfile.TemporaryDirectory(prefix="tla-test-cfg-stop-") as td:
+            spec = Path(td) / "Demo.tla"
+            spec.write_text("---- MODULE Demo ----\n====\n", encoding="utf-8")
+            spec.with_suffix(".cfg").write_text(
+                f"INIT Init\n{settings}INVARIANT Safe\n", encoding="utf-8"
+            )
+            return run_tlc.run_model_check(
+                spec=spec, prepared_backend={"ok": False, "status": "unavailable"}
+            )
+
+    def test_rejects_a_cfg_that_tlc_would_stop_reading(self) -> None:
+        cases = {
+            "INVARIANT A;\n": "line 2: unexpected ;.",
+            "\n\u00a0\n": "line 3: unexpected U+00A0.",
+            "INVARIANT na\u00efve\n": "line 2: unexpected U+00EF.",
+            "\f": "line 2: unexpected U+000C.",
+            "INVARIANT A?\n": "line 2: unexpected ?.",
+            "INVARIANT `A`\n": "line 2: unexpected `.",
+            'CONSTANT W = "open\n': 'line 2: unexpected ".',
+            "INVARIANT A\n(* open\n(* closed *)\n": "line 3: unclosed comment.",
+        }
+        for settings, expected in cases.items():
+            with self.subTest(settings):
+                result = self._check(settings)
+                self.assertEqual(run_tlc.exit_code_for(result), 1)
+                self.assertEqual(result["status"], "syntax_error")
+                self.assertIn(f"Demo.cfg {expected}", result["error_summary"])
+
+    def test_accepts_the_same_characters_in_comments_and_strings(self) -> None:
+        for settings in (
+            "\\* a; b? `c` \u00a0 \u2019 (* \n",
+            "(* a; (* \u00e9 *) ` \f *)\n",
+            'CONSTANT W = {"a;b", "\u00e9", <<1, 2>>} \\* note\r\n',
+            "CONSTANT W <- [M]Big\n\tN = -1\n",
+        ):
+            with self.subTest(settings):
+                self.assertEqual(self._check(settings)["status"], "unavailable")
+
+
 class RunTlcCoverageParserTests(unittest.TestCase):
     def _run_mocked_tlc(
         self,
