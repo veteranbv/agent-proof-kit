@@ -62,7 +62,7 @@ broken-variant demos to watch TLC catch a lock race and deterministic PBT
 catch an overlapping-secret redaction tail leak:
 
 ```sh
-git clone --branch v0.2.1 --depth 1 https://github.com/veteranbv/agent-proof-kit.git
+git clone --branch v0.2.2 --depth 1 https://github.com/veteranbv/agent-proof-kit.git
 cd agent-proof-kit
 ./bin/proof-kit doctor --fetch
 ./bin/proof-kit demo --example atomic-file-lock --broken
