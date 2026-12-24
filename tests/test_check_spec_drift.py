@@ -326,6 +326,36 @@ class CheckSpecDriftTests(unittest.TestCase):
                     [b["ref"] for b in row["broken_anchors"]], ["deploy/Caddyfile:1"]
                 )
 
+    def test_anchor_into_a_folder_that_is_not_committed_yet_is_checked(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-staged-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            (repo / "App.tla").write_text(
+                "---- MODULE App ----\n\\* app.py:1\n\\* deploy/Makefile:99\n====\n",
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Add spec")
+
+            def check() -> tuple[int, list[str]]:
+                proc = _run_cli(["--repo", str(repo), "--strict"])
+                row = json.loads(proc.stdout)["specs"][0]
+                return proc.returncode, [b["reason"] for b in row["broken_anchors"]]
+
+            self.assertEqual(check(), (0, []))
+            target = repo / "deploy" / "Makefile"
+            target.parent.mkdir()
+            target.write_text("all:\n", encoding="utf-8")
+            on_disk = check()
+            self.assertEqual(on_disk, (2, ["file is not tracked by git"]))
+            _git(repo, "add", "deploy")
+            staged = check()
+            self.assertEqual(staged[0], 2)
+            self.assertIn("line", staged[1][0])
+            target.unlink()
+            target.parent.rmdir()
+            self.assertEqual(check(), (2, ["file missing or outside repo"]))
+
     def test_anchor_into_a_folder_added_after_the_pin_is_reported(self) -> None:
         with tempfile.TemporaryDirectory(prefix="tla-drift-newer-") as td:
             repo = Path(td)

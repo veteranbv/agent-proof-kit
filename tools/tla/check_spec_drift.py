@@ -185,16 +185,19 @@ def _anchor_ref_label(raw_ref: str, start_line: int, end_line: Optional[int]) ->
     return f"{raw_ref}:{start_line}"
 
 
-def _is_image_reference(repo: Path, rel: str) -> bool:
+def _is_image_reference(repo: Path, rel: str, tracked: Set[str]) -> bool:
     """True for a name like library/node in library/node:20.
 
-    The last part has no extension, and no commit up to HEAD has touched the first
-    folder. A deleted folder stays in the history, so its anchors still count.
+    The last part has no extension, and the first folder is unknown to the repo:
+    not on disk, not in the index and not in any commit up to HEAD. A deleted
+    folder stays in the history, so its anchors still count.
     """
     norm = _is_safe_rel(rel)
     if norm is None or "/" not in norm or "." in norm.rsplit("/", 1)[1]:
         return False
     top = norm.split("/", 1)[0]
+    if (repo / top).exists() or any(f.startswith(top + "/") for f in tracked):
+        return False
     rc, out, _ = _run_git(
         repo, ["log", "-1", "--full-history", "--format=%H", "HEAD", "--", top]
     )
@@ -443,7 +446,11 @@ def check_spec(
                 "diff_changed_files": [],
             }
 
-    anchors = [a for a in anchors if not _is_image_reference(repo_resolved, a[1])]
+    anchors = [
+        a
+        for a in anchors
+        if not _is_image_reference(repo_resolved, a[1], tracked_files)
+    ]
     covered: Set[str] = set()
     broken: List[Dict[str, Any]] = []
     ambiguous: List[Dict[str, Any]] = []
