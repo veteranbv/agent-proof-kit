@@ -285,6 +285,11 @@ _CFG_SECTION_RE = re.compile(
     r"ACTION_CONSTRAINTS|SYMMETRY|VIEW|CHECK_DEADLOCK|ALIAS|POSTCONDITION|"
     r"TERMINAL)\b"
 )
+_CFG_STRING = (
+    r'("(?:\\.|[^"\\\n])*")'  # kept as is, so spaces and (* *) inside it count
+)
+_CFG_COMMENT_RE = re.compile(_CFG_STRING + r"|\(\*.*?\*\)|\\\*[^\n]*", re.DOTALL)
+_CFG_SPACE_RE = re.compile(_CFG_STRING + r"|\s+")
 
 
 class KitArgumentParser(argparse.ArgumentParser):
@@ -326,24 +331,24 @@ def parse_cfg_invariants(cfg_path: Path) -> List[str]:
 def parse_cfg_settings(cfg_path: Path) -> Dict[str, str]:
     """Map every non-invariant .cfg section (singular name) to its normalized text."""
     text = cfg_path.read_text(encoding="utf-8", errors="replace")
-    sections: Dict[str, List[str]] = {}
-    current: List[str] = []
-    for raw_line in _BLOCK_COMMENT_RE.sub("", text).splitlines():
-        code_part, _, _ = raw_line.partition(r"\*")
-        header = _CFG_SECTION_RE.match(code_part)
+    sections: Dict[str, str] = {}
+    name = ""
+    for line in _CFG_COMMENT_RE.sub(lambda m: m.group(1) or " ", text).split("\n"):
+        header = _CFG_SECTION_RE.match(line)
         if header:
             name = header.group(1)
             if name == "PROPERTIES":
                 name = "PROPERTY"
             elif name.endswith("S") and name != "ALIAS":
                 name = name[:-1]
-            current = sections.setdefault(name, [])
-            code_part = code_part[header.end() :]
-        current.extend(code_part.split())
-    sections.pop("INVARIANT", None)  # pinned by name in 'invariants'
-    if sections.get("CHECK_DEADLOCK") == ["TRUE"]:
+            line = line[header.end() :]
+        joined = f"{sections.get(name, '')} {line}"
+        sections[name] = _CFG_SPACE_RE.sub(lambda m: m.group(1) or " ", joined).strip()
+    for skipped in ("", "INVARIANT"):  # text before any section; pinned in 'invariants'
+        sections.pop(skipped, None)
+    if sections.get("CHECK_DEADLOCK") == "TRUE":
         del sections["CHECK_DEADLOCK"]  # TLC's default
-    return {name: " ".join(toks) for name, toks in sorted(sections.items())}
+    return dict(sorted(sections.items()))
 
 
 def _cfg_setting_changes(locked: Dict[str, str], live: Dict[str, str]) -> List[str]:

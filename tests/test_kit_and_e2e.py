@@ -206,6 +206,15 @@ class KitDemoAndLockTests(unittest.TestCase):
                     "SPECIFICATION": "Spec",
                 },
             )
+            # Spaces and comment marks inside a string are part of the value.
+            strings = 'W = {"w 1", "w  1", "(*a*)", "b \\* c"}'
+            cfg.write_text(
+                "CONSTANT " + strings.replace(", ", " ,\n   ") + " (* note *)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                kit.parse_cfg_settings(cfg), {"CONSTANT": strings.replace(", ", " , ")}
+            )
 
     def test_lock_pins_cfg_settings_and_accepts_older_locks(self) -> None:
         def edit(repo: Path, rel: str, old: str, new: str) -> None:
