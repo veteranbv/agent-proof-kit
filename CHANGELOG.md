@@ -7,6 +7,9 @@ All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are document
 ### Fixed
 
 - `doctor` reports Java and `tla2tools.jar` apart. A failed download or a missing jar was shown as a Java failure, and without Java a cached jar was shown as not found. `doctor --json` has a new `java` object.
+- `init` keeps an `AGENTS.md` that links to another file in the repository, such as `CLAUDE.md`, and writes to that file. It used to replace the link with a copy. A link that leaves the repository is an error.
+- `init` keeps Windows line endings and the permissions of `AGENTS.md`. `AGENTS.md`, `.vendor-manifest.json` and `tla.lock.json` were readable only by their owner after each write.
+- `init` and `install-skills` check for a file or a broken link in place of a directory before they write anything. They used to stop halfway with a traceback, as `init` did on an `AGENTS.md` that is not UTF-8.
 
 ## [0.2.1] - 2026-12-24
 

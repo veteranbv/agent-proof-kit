@@ -142,6 +142,116 @@ def _create_two_model_repo(repo: Path) -> None:
     _commit_all(repo, "Initial models")
 
 
+class InitExistingFilesTests(unittest.TestCase):
+    """init leaves the files a repository already has as it found them."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.agents = self.repo / "AGENTS.md"
+
+    def _init(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return _run_kit(["init", str(self.repo), *args])
+
+    def _files(self) -> List[str]:
+        return sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*"))
+
+    def _assert_refused(self, *expected: str) -> None:
+        before = self._files()
+        for args in ((), ("--force",)):
+            proc = self._init(*args)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertTrue(proc.stderr.startswith("error: "), proc.stderr)
+            for text in expected:
+                self.assertIn(text, proc.stderr)
+        self.assertEqual(self._files(), before)
+
+    def test_agents_md_link_inside_the_repo_stays_a_link(self) -> None:
+        claude = self.repo / "CLAUDE.md"
+        claude.write_text("# Mine\n", encoding="utf-8")
+        self.agents.symlink_to("CLAUDE.md")
+        proc = self._init("--with", "pbt")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(os.readlink(self.agents), "CLAUDE.md")
+        text = claude.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# Mine\n\n" + kit.AGENTS_BEGIN_MARKER), text)
+
+    def test_agents_md_link_out_of_the_repo_is_refused(self) -> None:
+        shared = self.root / "shared.md"
+        shared.write_text("# Shared\n", encoding="utf-8")
+        self.agents.symlink_to(shared)
+        self._assert_refused(str(self.agents), str(shared))
+        self.assertTrue(self.agents.is_symlink())
+        self.assertEqual(shared.read_text(encoding="utf-8"), "# Shared\n")
+
+    def test_agents_md_keeps_its_line_endings(self) -> None:
+        for own in (b"# Mine\r\n\r\nrule\r\n", b"# Mine\r\nno end", b"# Mine\nrule\n"):
+            with self.subTest(own=own):
+                self.agents.write_bytes(own)
+                self.assertEqual(
+                    self._init("--with", "pbt", "--no-skills", "--force").returncode, 0
+                )
+                first = self.agents.read_bytes()
+                self.assertTrue(first.startswith(own), first[:60])
+                before_block = first.split(kit.AGENTS_BEGIN_MARKER.encode())[0]
+                self.assertEqual(before_block.splitlines()[-1], b"")
+                self.assertEqual(
+                    first.count(b"\r\n"), first.count(b"\n") if b"\r" in own else 0
+                )
+                self.assertEqual(
+                    self._init("--with", "pbt", "--no-skills", "--force").returncode, 0
+                )
+                self.assertEqual(self.agents.read_bytes(), first)
+                self.assertEqual(
+                    self._init("--with", "verify", "--no-skills", "--force").returncode,
+                    0,
+                )
+                third = self.agents.read_bytes()
+                self.assertNotEqual(third, first)
+                self.assertTrue(third.startswith(own), third[:60])
+                self.assertEqual(
+                    third.count(b"\r\n"), third.count(b"\n") if b"\r" in own else 0
+                )
+
+    def test_written_files_have_normal_permissions(self) -> None:
+        self.agents.write_text("# Mine\n", encoding="utf-8")
+        self.agents.chmod(0o664)
+        old_umask = os.umask(0o027)
+        self.addCleanup(os.umask, old_umask)
+        self.assertEqual(self._init("--no-skills").returncode, 0)
+        manifest = self.repo / "tools" / "tla" / ".vendor-manifest.json"
+        self.assertEqual(self.agents.stat().st_mode & 0o777, 0o664)
+        self.assertEqual(manifest.stat().st_mode & 0o777, 0o640)
+
+    def test_unreadable_agents_md_is_refused(self) -> None:
+        self.agents.write_bytes("# Caf\u00e9\n".encode("latin-1"))
+        self._assert_refused(str(self.agents), "utf-8")
+
+    def test_a_file_or_broken_link_in_the_way_is_refused_before_any_write(self) -> None:
+        for name in (".claude", ".agents", ".github", "tools"):
+            for broken_link in (False, True):
+                with self.subTest(name=name, broken_link=broken_link):
+                    blocker = self.repo / name
+                    if broken_link:
+                        blocker.symlink_to("nowhere")
+                    else:
+                        blocker.write_text("x", encoding="utf-8")
+                    self._assert_refused(f"Not a directory: {blocker}")
+                    blocker.unlink()
+
+    def test_install_skills_refuses_a_broken_skills_link(self) -> None:
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "skills").symlink_to("../nowhere")
+        before = self._files()
+        proc = _run_kit(["install-skills", "--project", str(self.repo)])
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("error: Not a directory: ", proc.stderr)
+        self.assertEqual(self._files(), before)
+
+
 class DoctorReportTests(unittest.TestCase):
     """Each line of the report is about its own tool, whichever one fails."""
 
