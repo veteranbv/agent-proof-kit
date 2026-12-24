@@ -216,6 +216,75 @@ class CheckSpecDriftTests(unittest.TestCase):
             self.assertEqual(len(broken), 1)
             self.assertEqual(broken[0]["ref"], "src/Missing.kt:1")
 
+    def _check_comment(self, comment: str) -> tuple[int, Any]:
+        """Check one comment line in a repo with src/app.py (3 lines) and src/lib/."""
+        with tempfile.TemporaryDirectory(prefix="tla-drift-ref-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "src" / "lib").mkdir(parents=True)
+            (repo / "specs").mkdir()
+            (repo / "src" / "app.py").write_text("a\nb\nc\n", encoding="utf-8")
+            (repo / "src" / "lib" / "x.py").write_text("x\n", encoding="utf-8")
+            (repo / "specs" / "Ref.tla").write_text(
+                f"---- MODULE Ref ----\n\\* src/lib/x.py:1\n\\* {comment}\n====\n",
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Add spec")
+            proc = _run_cli(["--repo", str(repo), "--strict"])
+            return proc.returncode, json.loads(proc.stdout)["specs"][0]
+
+    def test_path_at_the_end_of_a_sentence_is_covered(self) -> None:
+        for comment in (
+            "Models src/app.py.",
+            "Models src/app.py. Then more.",
+            "See src/app.py...",
+        ):
+            with self.subTest(comment=comment):
+                code, row = self._check_comment(comment)
+                self.assertEqual(code, 0, row)
+                self.assertEqual(row["covered_files"], ["src/app.py", "src/lib/x.py"])
+
+    def test_anchor_counts_whatever_follows_the_line_number(self) -> None:
+        for suffix in ("-ish", "-", "_x", "b", ""):
+            with self.subTest(suffix=suffix):
+                code, row = self._check_comment(f"At src/app.py:3{suffix} it starts")
+                self.assertEqual((code, row["anchor_count"]), (0, 2), row)
+                code, row = self._check_comment(f"At src/app.py:99{suffix} it starts")
+                self.assertEqual(code, 2, row)
+                self.assertEqual(
+                    [b["ref"] for b in row["broken_anchors"]], ["src/app.py:99"]
+                )
+
+    def test_image_tags_and_directories_are_not_file_references(self) -> None:
+        for comment in (
+            "Runs in library/node:20-alpine",
+            "Everything in src/lib is modeled",
+            "Everything in src/lib/... is modeled",
+        ):
+            with self.subTest(comment=comment):
+                code, row = self._check_comment(comment)
+                self.assertEqual((code, row["anchor_count"]), (0, 1), row)
+                self.assertEqual(row["covered_files"], ["src/lib/x.py"])
+
+    def test_file_named_in_a_comment_and_deleted_later_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-gone-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+            (repo / "src" / "old.py").write_text("y = 1\n", encoding="utf-8")
+            (repo / "App.tla").write_text(
+                "---- MODULE App ----\n\\* src/app.py:1\n\\* Models src/old.py.\n====\n",
+                encoding="utf-8",
+            )
+            _commit_all(repo, "Add spec")
+            _git(repo, "rm", "src/old.py")
+            _commit_all(repo, "Delete a covered file")
+            proc = _run_cli(["--repo", str(repo), "--strict"])
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            row = json.loads(proc.stdout)["specs"][0]
+            self.assertEqual([b["ref"] for b in row["broken_anchors"]], ["src/old.py"])
+
     def test_pr_mode_rejects_whitespace_only_spec_edit_and_accepts_substantive_edit(
         self,
     ) -> None:
