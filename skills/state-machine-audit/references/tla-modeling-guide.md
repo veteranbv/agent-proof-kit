@@ -206,6 +206,8 @@ Key flags:
   hits.
 - `--dump-dot /tmp/graph.dot`: export the TLC reachable state graph for
   `statechart`.
+- `--fetch-jar`: download the pinned `tla2tools.jar` into the local cache if it is
+  missing there, and verify it.
 - `--jar-sha256 <64-hex>`: override or enforce the expected `tla2tools.jar`
   SHA-256 digest before invoking Java.
 

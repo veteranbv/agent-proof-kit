@@ -771,6 +771,40 @@ class CheckSpecDriftTests(unittest.TestCase):
                 proc_after.returncode, 0, proc_after.stdout + proc_after.stderr
             )
 
+    def test_merge_commit_counts_as_one_change_like_a_squash(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-drift-merge-") as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            code, spec = repo / "app.py", repo / "App.tla"
+            text = "---- MODULE App ----\n\\* @covers: app.py\n====\n"
+            code.write_text("x = 0\n", encoding="utf-8")
+            spec.write_text(text, encoding="utf-8")
+            _commit_all(repo, "Base commit")
+
+            def check(*args: str) -> int:
+                return _run_cli(["--repo", str(repo), "--strict", *args]).returncode
+
+            # A PR updates both files. A review fix then changes only the code.
+            _git(repo, "checkout", "-b", "feat")
+            code.write_text("x = 1\n", encoding="utf-8")
+            spec.write_text(text + "\\* v1\n", encoding="utf-8")
+            _commit_all(repo, "Change the code and the spec")
+            code.write_text("x = 2\n", encoding="utf-8")
+            _commit_all(repo, "Review fix")
+            self.assertEqual(check("--pr-base", "main"), 0)
+            _git(repo, "checkout", "main")
+            _git(repo, "merge", "--no-ff", "-m", "Merge feat", "feat")
+            self.assertEqual(check(), 0)
+
+            # A merge that brings only code still leaves the spec behind.
+            _git(repo, "checkout", "-b", "code-only")
+            code.write_text("x = 3\n", encoding="utf-8")
+            _commit_all(repo, "Change only the code")
+            self.assertEqual(check("--pr-base", "main"), 2)
+            _git(repo, "checkout", "main")
+            _git(repo, "merge", "--no-ff", "-m", "Merge code-only", "code-only")
+            self.assertEqual(check(), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

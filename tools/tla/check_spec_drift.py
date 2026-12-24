@@ -436,8 +436,11 @@ def check_spec(
                     "@sync-commit annotation."
                 ),
             }
+        # A merge commit counts as one change, like a squash. The commits of the pull
+        # request itself were checked against its base.
         rc, out, err = _run_git(
-            repo_resolved, ["log", "-n", "1", "--format=%H", "--", spec_rel]
+            repo_resolved,
+            ["log", "-n", "1", "--first-parent", "--format=%H", "--", spec_rel],
         )
         if rc != 0:
             return {

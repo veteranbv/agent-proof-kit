@@ -62,7 +62,7 @@ broken-variant demos to watch TLC catch a lock race and deterministic PBT
 catch an overlapping-secret redaction tail leak:
 
 ```sh
-git clone --branch v0.2.2 --depth 1 https://github.com/veteranbv/agent-proof-kit.git
+git clone --branch v0.2.2 https://github.com/veteranbv/agent-proof-kit.git
 cd agent-proof-kit
 ./bin/proof-kit doctor --fetch
 ./bin/proof-kit demo --example atomic-file-lock --broken
@@ -162,7 +162,7 @@ starter files from [`templates/`](templates/):
 - `templates/guardrails/rule-enforcement-table.template.md`
 
 See [docs/adopting.md](docs/adopting.md) for modular `--with` adoption,
-`helper_modules`, squash-merge behavior, and upgrading from `tla-agent-kit`
+`helper_modules`, merge behavior in CI, and upgrading from `tla-agent-kit`
 `v0.1.0` (`bin/tla-kit` remains as a backwards-compatible alias and
 `<!-- tla-agent-kit:begin -->` blocks migrate automatically on `init --force`).
 

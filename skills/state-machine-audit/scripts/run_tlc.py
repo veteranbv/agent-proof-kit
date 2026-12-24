@@ -50,6 +50,8 @@ DOWNLOAD_TIMEOUT_SECONDS = 120
 
 LOCKFILE_PATH = Path(__file__).resolve().parent / "tla2tools.lock.json"
 
+DOWNLOAD_HINT = "Run 'run_tlc.py --check-only --fetch-jar' to download the pinned jar."
+
 STANDARD_JAR_PATHS = (
     Path("/usr/local/share/tlaplus/tla2tools.jar"),
     Path("/opt/homebrew/share/tlaplus/tla2tools.jar"),
@@ -539,7 +541,7 @@ def find_backend(
         None,
         (
             "java is available, but tla2tools.jar was not found in cache or standard paths "
-            "and tlc is not on PATH."
+            f"and tlc is not on PATH. {DOWNLOAD_HINT}"
         ),
     )
 
@@ -735,9 +737,16 @@ def _prepare_backend(
                 "tla_version": resolved_ver,
                 "java_bin": java_bin,
                 "java_version": java_version,
-                "error_summary": "SHA-256 verification requires the tla2tools.jar backend.",
+                "error_summary": (
+                    "SHA-256 verification requires the tla2tools.jar backend. "
+                    f"{DOWNLOAD_HINT}"
+                ),
             }
         if not hmac.compare_digest(actual_sha, expected_sha):
+            # A download does not replace a jar the user chose or a damaged cached one.
+            cached = default_cache_jar_path(resolved_ver or "", active_env, active_home)
+            chosen = jar is not None or jar_sha256 is not None or explicit_env_jar
+            hint = "" if chosen or cached.exists() else f". {DOWNLOAD_HINT}"
             return {
                 "ok": False,
                 "status": "error",
@@ -752,7 +761,7 @@ def _prepare_backend(
                 "java_version": java_version,
                 "error_summary": (
                     f"tla2tools.jar SHA-256 mismatch at {jar_file}: "
-                    f"expected {expected_sha}, got {actual_sha}"
+                    f"expected {expected_sha}, got {actual_sha}{hint}"
                 ),
             }
         jar_verified = True

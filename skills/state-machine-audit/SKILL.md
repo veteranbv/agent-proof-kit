@@ -178,7 +178,9 @@ specs.
 
 First check local TLC availability. If the target repository has `tools/tla/`,
 run `python3 -I tools/tla/run_tlc.py --check-only`; otherwise run the bundled
-`scripts/run_tlc.py --check-only` in this skill's directory.
+`scripts/run_tlc.py --check-only` in this skill's directory. If Java works but
+the jar is missing or has the wrong checksum, add `--fetch-jar`: it downloads the
+pinned jar into `~/.cache/tla-agent-kit/` and verifies it.
 
 Select the top `critical` and `high` state machines (up to 5 in a single pass
 unless the user asks for more), prioritizing Phase 0 hotspots and
@@ -225,10 +227,11 @@ python3 -I tools/tla/run_tlc.py path/to/Machine.tla --strict --coverage --timeou
   the finding as `tlc-verified`.
 - Exit `1` (`syntax_error` or `error`): fix the spec syntax, config, or
   verified jar setup and rerun until TLC completes.
-- Exit `1` (`unavailable`): do not fake a TLC run. Perform structured symbolic
-  checking (boolean/nullable matrix, crash-point walk, concurrent interleaving
-  trace), mark findings as `symbolic-trace`, and include the exact `run_tlc.py`
-  command in the report.
+- Exit `1` (`unavailable`): if only the jar is missing, run once with
+  `--fetch-jar`. Without Java 11+ or a download, do not fake a TLC run. Perform
+  structured symbolic checking (boolean/nullable matrix, crash-point walk,
+  concurrent interleaving trace), mark findings as `symbolic-trace`, and include
+  the exact `run_tlc.py` command in the report.
 
 3. **Prove every passing spec can fail.** For a post-fix or passing spec, verify
    in a temporary copy that breaking the guarded property (dropping a check or

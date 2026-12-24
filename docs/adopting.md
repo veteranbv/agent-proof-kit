@@ -180,19 +180,32 @@ their own, list them under `helper_modules` in `tla.lock.json`:
 Declared helper modules are skipped as standalone runnable models while still
 preventing arbitrary unconfigured `.tla` files from slipping past verification.
 
-## Squash-Merge Behavior in CI
+## Merge Behavior in CI
 
 The vendored `.github/workflows/tla.yml` handles pull requests and pushes to
-`main` differently so squash merges never cause false drift failures:
+`main` differently, so a pull request that passed does not fail on `main` after a
+squash merge or a merge commit:
 
 - **On pull requests**: CI runs `check_spec_drift.py` with `--pr-base`. If a PR
   modifies a covered source file in `merge-base..HEAD`, the matching `.tla`
   spec must also carry a non-whitespace change in that PR, and all inline
   anchors must resolve.
-- **On pushes to `main`**: CI checks each spec against the last commit that
-  touched that `.tla` file. Because the squashed PR commit touched both the
-  covered code and the `.tla` file together, `main` stays green without any
-  post-merge SHA bump.
+- **On pushes to `main`**: CI checks each spec against the last change to that
+  `.tla` file on `main`. A squash commit or a merge commit counts as one change,
+  so the covered code and the `.tla` file changed together and `main` stays green
+  without any post-merge SHA bump.
+
+**Rebase merges** put each commit of the pull request on `main` by itself. If the
+last commits change only covered code, such as a review fix, the check on `main`
+reports the spec as stale. Squash instead, or change the spec in the last commit
+that touches the covered code.
+
+**On a feature branch**, pass the base as CI does. Without it, a merge of `main`
+into your branch that changes the spec can hide your own earlier code change:
+
+```sh
+python3 -I tools/tla/kit.py verify --format text --pr-base origin/main
+```
 
 Only out-of-repo specs (specs stored outside the audited repository's Git
 history) should set optional `\* @sync-commit: <full-sha>`.
