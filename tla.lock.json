@@ -16,10 +16,7 @@
         "AtomicFileLock.Init",
         "AtomicFileLock.Release"
       ],
-      "cfg_settings": {
-        "CONSTANT": "Workers = { \"w1\" , \"w2\" }",
-        "SPECIFICATION": "Spec"
-      }
+      "cfg_text": "SPECIFICATION Spec CONSTANTS Workers = { \"w1\" , \"w2\" } INVARIANTS TypeOK MutualExclusion LockConsistency"
     },
     "examples/service-reload-rollback/ServiceReloadRollback.tla": {
       "cfg": "examples/service-reload-rollback/ServiceReloadRollback.cfg",
@@ -39,10 +36,7 @@
         "ServiceReloadRollback.StartReload",
         "ServiceReloadRollback.Stopped"
       ],
-      "cfg_settings": {
-        "CONSTANT": "Configs = { \"v1\" , \"v2\" } InitialConfig = \"v1\" None = \"none\"",
-        "SPECIFICATION": "Spec"
-      }
+      "cfg_text": "SPECIFICATION Spec CONSTANTS Configs = { \"v1\" , \"v2\" } InitialConfig = \"v1\" None = \"none\" INVARIANTS TypeOK ActiveConfigNeverNone KnownGoodRollbackPreserved"
     }
   }
 }

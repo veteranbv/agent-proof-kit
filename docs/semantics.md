@@ -55,11 +55,10 @@ of `Next` to get a green build.
 - Every tracked model (`.tla` + `.cfg` pair)
 - Every action referenced in each model's `Next` relation
 - Every invariant listed under `INVARIANTS` (or `INVARIANT`) in each `.cfg`
-- Every other `.cfg` section (`cfg_settings`): `SPECIFICATION`, `CONSTANTS`,
-  `PROPERTY`, `CHECK_DEADLOCK`, `CONSTRAINT` and the rest. Adding a `PROPERTY` is
-  allowed, any other difference is a finding. A lock written by 0.2.0 or older has no
-  `cfg_settings`; `verify` still passes and prints a warning until you run
-  `kit.py lock`
+- The whole `.cfg` as TLC reads it (`cfg_text`), without comments or layout. Any other
+  change is a finding, an added `INVARIANT` or `PROPERTY` included. A lock written by
+  0.2.0 or older has no `cfg_text`; `verify` still passes and prints a warning until you
+  run `kit.py lock`
 - Any explicitly declared `helper_modules` (shared `.tla` utility modules that
   have no standalone `.cfg`)
 

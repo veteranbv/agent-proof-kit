@@ -6,11 +6,11 @@ All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are document
 
 ### Added
 
-- `tla.lock.json` pins every non-invariant `.cfg` section in `cfg_settings`, so removing a `PROPERTY`, shrinking a constant or turning off `CHECK_DEADLOCK` fails `verify`. Older locks stay valid (`schema_version` is still 1) and print a warning. Run `kit.py lock` once after updating.
+- `tla.lock.json` pins the text of each `.cfg` in `cfg_text`, without comments or layout. Removing a `PROPERTY`, shrinking a constant or turning off `CHECK_DEADLOCK` now fails `verify`, and so does any other edit until you run `kit.py lock`. Older locks stay valid (`schema_version` is still 1) and print a warning. Run `kit.py lock` once after updating.
 
 ### Fixed
 
-- `.cfg` files are read as tokens, the way TLC reads them. An `INVARIANT` inside a nested comment no longer counts as checked, and sections that share a line are told apart.
+- An `INVARIANT` inside a nested comment, or after another section on the same line, is now read the way TLC reads it.
 
 ## [0.2.0]
 

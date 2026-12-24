@@ -188,37 +188,25 @@ class KitDemoAndLockTests(unittest.TestCase):
         self.assertEqual(payload["models_count"], 2)
         self.assertEqual(payload["diffs"], [])
 
-    def test_cfg_settings_are_read_the_way_tlc_reads_them(self) -> None:
+    def test_cfg_text_keeps_every_token_and_drops_layout(self) -> None:
         cases = {
-            "every section form": (
-                "SPECIFICATION Spec\nINVARIANTS\n  Safe\nCONSTRAINTS Bound\nCONSTANT\n"
-                "  A = 1 \\* note (* open\nCONSTANTS B <- C\nALIAS View\nCHECK_DEADLOCK\n TRUE",
-                {
-                    "ALIAS": "View",
-                    "CONSTANT": "A = 1 B <- C",
-                    "CONSTRAINT": "Bound",
-                    "SPECIFICATION": "Spec",
-                },
-            ),
-            "sections share a line": (
-                "PROPERTY Live CHECK_DEADLOCK FALSE INVARIANT Safe VIEW V",
-                {"CHECK_DEADLOCK": "FALSE", "PROPERTY": "Live", "VIEW": "V"},
-            ),
-            "comments nest and ignore quotes": (
-                'CONSTANT A (* x (* " *) VIEW V *) = 1 (*) y *) INIT I',
-                {"CONSTANT": "A = 1", "INIT": "I"},
+            "layout and comments": (
+                'CONSTANT\n  A=1 \\* note (* open\n(* x (* " *) VIEW V *) B <- C (*) y *)',
+                "CONSTANT A = 1 B <- C",
             ),
             "strings are kept whole": (
-                'CONSTANT W={"w 1",\n "w  1","(*a*)", "b \\\\* c", "VIEW"}',
-                {"CONSTANT": 'W = { "w 1" , "w  1" , "(*a*)" , "b \\\\* c" , "VIEW" }'},
+                'W = {"w 1",\n "w  1","(*a*)", "b \\\\* c"}',
+                'W = { "w 1" , "w  1" , "(*a*)" , "b \\\\* c" }',
             ),
+            # TLC 1.7.4 silently stops reading at either of these.
+            "odd spaces are tokens": ("A \f B \u00a0 C", "A \f B \u00a0 C"),
         }
-        with tempfile.TemporaryDirectory(prefix="tla-cfg-settings-") as td:
+        with tempfile.TemporaryDirectory(prefix="tla-cfg-text-") as td:
             for label, (text, expected) in cases.items():
                 with self.subTest(label):
                     cfg = Path(td) / "M.cfg"
                     cfg.write_text(text, encoding="utf-8")
-                    self.assertEqual(kit.parse_cfg_settings(cfg), expected)
+                    self.assertEqual(kit.normalized_cfg(cfg), expected)
 
     def test_cfg_invariants_are_read_the_way_tlc_reads_them(self) -> None:
         with tempfile.TemporaryDirectory(prefix="tla-cfg-invariants-") as td:
@@ -230,7 +218,7 @@ class KitDemoAndLockTests(unittest.TestCase):
             )
             self.assertEqual(kit.parse_cfg_invariants(cfg), ["A", "B"])
 
-    def test_lock_pins_cfg_settings_and_accepts_older_locks(self) -> None:
+    def test_lock_pins_cfg_text_and_accepts_older_locks(self) -> None:
         def edit(repo: Path, rel: str, old: str, new: str) -> None:
             path = repo / rel
             text = path.read_text(encoding="utf-8")
@@ -256,52 +244,34 @@ class KitDemoAndLockTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             lock = json.loads((base / "tla.lock.json").read_text(encoding="utf-8"))
             self.assertEqual(lock["schema_version"], 1)
-            self.assertEqual(
-                lock["models"][spec]["cfg_settings"],
-                {"CONSTANT": "Cap = 2", "PROPERTY": "Stays", "SPECIFICATION": "Spec"},
+            locked = lock["models"][spec]["cfg_text"]
+            self.assertTrue(
+                locked.endswith("CONSTANTS Cap = 2 PROPERTIES Stays"), locked
             )
 
-            for label, old, new, changed in (
-                ("property", "PROPERTIES Stays\n", "", "PROPERTY"),
-                ("constant", "Cap = 2", "Cap = 1", "CONSTANT"),
-                (
-                    "deadlock",
-                    "Cap = 2",
-                    "Cap = 2\nCHECK_DEADLOCK FALSE",
-                    "CHECK_DEADLOCK",
-                ),
-                (
-                    "same line",
-                    "PROPERTIES Stays",
-                    "PROPERTIES Stays CHECK_DEADLOCK FALSE",
-                    "CHECK_DEADLOCK",
-                ),
-                (
-                    "harmless",
-                    "PROPERTIES Stays",
-                    "CHECK_DEADLOCK TRUE\nPROPERTY\n  SafeState Stays",
-                    "",
-                ),
+            for label, old, new, code in (
+                ("property", "PROPERTIES Stays\n", "", 2),
+                ("constant", "Cap = 2", "Cap = 1", 2),
+                ("deadlock", "Stays", "Stays CHECK_DEADLOCK FALSE", 2),
+                ("layout only", "2 \\* bound\n", "2 (* note *) ", 0),
             ):
                 with self.subTest(label):
                     repo = Path(td) / label
                     shutil.copytree(base, repo)
                     edit(repo, cfg, old, new)
-                    code, report = verify(repo)
-                    self.assertEqual(code, 2 if changed else 0, report)
-                    found = report["changed_settings"].get(spec, [])
+                    got, report = verify(repo)
+                    self.assertEqual(got, code, report)
                     self.assertEqual(
-                        [item.split(" ")[0] for item in found],
-                        [changed] if changed else [],
+                        list(report["changed_cfgs"]), [spec] if code else []
                     )
 
             # A lock from 0.2.0 still verifies, with a warning per model.
             for entry in lock["models"].values():
-                del entry["cfg_settings"]
+                del entry["cfg_text"]
             (base / "tla.lock.json").write_text(json.dumps(lock), encoding="utf-8")
             code, report = verify(base)
             self.assertEqual((code, len(report["warnings"])), (0, 2), report)
-            lock["models"][spec]["cfg_settings"] = {"PROPERTY": 1}
+            lock["models"][spec]["cfg_text"] = 1
             (base / "tla.lock.json").write_text(json.dumps(lock), encoding="utf-8")
             self.assertEqual(verify(base)[0], 1)
 
