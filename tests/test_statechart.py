@@ -281,6 +281,82 @@ class StatechartUnitTests(unittest.TestCase):
                 self.assertNotIn("<", line)
                 self.assertNotIn(">", line)
 
+    def test_labels_that_mermaid_cannot_parse_are_rewritten(self) -> None:
+        """A `::`, a trailing `:` or a `%%{` breaks the whole Mermaid diagram."""
+        for raw, expected in (
+            ("Lock::acquire", "Lock: :acquire"),
+            ("a:::b", "a: : :b"),
+            ("waiting:", "waiting"),
+            ("done %%{x}", "done %% {x}"),
+            ("set direction\tLR", "set direction: LR"),
+            ("phase: idle | n: 0", "phase: idle | n: 0"),
+            ('(w1 :> "no" @@ w2 :> "yes")', "(w1 = 'no', w2 = 'yes')"),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(statechart._sanitize_mermaid_text(raw), expected)
+
+    def test_an_empty_string_is_visible_in_a_state_label(self) -> None:
+        for state, expected in (
+            ({"owner": '""'}, "''"),
+            ({"owner": '" "'}, "' '"),
+            ({"owner": '"w1"'}, "w1"),
+            ({"phase": '"free"', "owner": '""'}, "phase: free | owner: ''"),
+        ):
+            with self.subTest(state=state):
+                label = statechart._default_display_label(state, list(state))
+                self.assertEqual(statechart._sanitize_mermaid_text(label), expected)
+
+    def test_unknown_variable_is_an_error(self) -> None:
+        dot = (
+            'digraph DiskGraph {\n  1 [label="/\\\\ phase = \\"init\\"\\n'
+            '/\\\\ owner = \\"\\"", style = filled];\n}\n'
+        )
+        trace = ['State 1: <Initial predicate>\n/\\ phase = "init"\n/\\ owner = ""']
+
+        def fake_tlc(violation: bool) -> Any:
+            class _FakeTlc:
+                @staticmethod
+                def run_model_check(**kwargs: Any) -> Dict[str, Any]:
+                    if kwargs.get("dump_dot") is not None:
+                        kwargs["dump_dot"].write_text(dot, encoding="utf-8")
+                    return {
+                        "status": "violation" if violation else "pass",
+                        "violated_invariant": "TypeOK" if violation else None,
+                        "states_generated": 1,
+                        "distinct_states": 9999 if violation else 1,
+                        "depth": 1,
+                        "dead_actions": [],
+                        "counterexample": trace if violation else [],
+                    }
+
+            return _FakeTlc
+
+        for violation in (False, True):
+            for as_view in (False, True):
+                with self.subTest(violation=violation, as_view=as_view):
+                    with tempfile.TemporaryDirectory() as td:
+                        spec, cfg = _write_dummy_spec(Path(td))
+                        common: Dict[str, Any] = {
+                            "spec": spec,
+                            "config": cfg,
+                            "run_tlc_mod": fake_tlc(violation),
+                        }
+                        good: Any = ["owner", "phase"]
+                        bad: Any = ["owner", "phse", "x"]
+                        key = "view" if as_view else "vars_list"
+                        if as_view:
+                            good, bad = {"vars": good}, {"vars": bad}
+                        summary = statechart.compile_statechart(
+                            out_dir=Path(td) / "good", **{key: good}, **common
+                        )
+                        self.assertTrue(summary["chart_written"])
+                        with self.assertRaisesRegex(
+                            ValueError, "Unknown variable.*: phse, x. .*: owner, phase"
+                        ):
+                            statechart.compile_statechart(
+                                out_dir=Path(td) / "bad", **{key: bad}, **common
+                            )
+
     def test_view_labels_match_actions_with_and_without_arguments(self) -> None:
         with_args = {'Take("a")': "take", 'Take("b")': "take"}
         per_worker = {'Take("a")': "a takes", 'Take("b")': "b takes"}

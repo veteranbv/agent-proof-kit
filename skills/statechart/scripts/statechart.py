@@ -309,7 +309,8 @@ def _canonical_state_key(state: Dict[str, str], proj_vars: List[str]) -> str:
 
 
 def _strip_quotes(val: str) -> str:
-    if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+    """Drop the quotes of a TLA+ string, unless nothing visible would be left."""
+    if len(val) >= 2 and val[0] == '"' and val[-1] == '"' and val[1:-1].strip():
         return val[1:-1]
     return val
 
@@ -446,6 +447,8 @@ def _sanitize_mermaid_text(text: str) -> str:
         text.replace("<<", "[")
         .replace(">>", "]")
         .replace("|->", "=")
+        .replace(":>", "=")
+        .replace(" @@ ", ", ")
         .replace("->", " to ")
         .replace("<=", " le ")
         .replace(">=", " ge ")
@@ -457,7 +460,11 @@ def _sanitize_mermaid_text(text: str) -> str:
         .replace("\r", " ")
         .replace("\n", " ")
     )
-    return re.sub(r"\s+", " ", cleaned).strip()
+    # Mermaid rejects the diagram on "::" and on a colon at the end, reads "%%{" as a
+    # directive, and drops an arrow whose label contains "direction LR".
+    cleaned = re.sub(r":(?=:)", ": ", cleaned).replace("%%{", "%% {")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(": ")
+    return re.sub(r"direction (?=TB|BT|LR|RL)", "direction: ", cleaned)
 
 
 def render_mermaid(
@@ -773,6 +780,16 @@ def compile_statechart(
                         json.dumps(err_summary, indent=2) + "\n", encoding="utf-8"
                     )
                     return err_summary
+
+        known_vars = {name for state in nodes.values() for name in state}
+        for f in findings:
+            known_vars.update(name for step in f["steps"] for name in step["state"])
+        unknown_vars = [v for v in explicit_vars or [] if v not in known_vars]
+        if known_vars and unknown_vars:
+            raise ValueError(
+                f"Unknown variable(s) for the chart: {', '.join(unknown_vars)}. "
+                f"This spec has: {', '.join(sorted(known_vars))}."
+            )
 
         proj_vars = choose_projection_vars(nodes, explicit_vars, edges=edges)
         if not proj_vars and findings:
