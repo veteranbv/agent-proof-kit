@@ -260,7 +260,8 @@ class RunTlcCliAndIntegrityTests(unittest.TestCase):
                 "exit 0\n",
             )
             cache_dir = tmp / "cache"
-            corrupt_jar = cache_dir / "1.8.0" / "tla2tools.jar"
+            default_version, _, _ = run_tlc.resolve_locked_release()
+            corrupt_jar = cache_dir / default_version / "tla2tools.jar"
             corrupt_jar.parent.mkdir(parents=True, exist_ok=True)
             corrupt_jar.write_bytes(b"corrupted-jar-contents")
 
@@ -295,13 +296,16 @@ class RunTlcCliAndIntegrityTests(unittest.TestCase):
             )
             self.assertEqual(result["status"], "error")
             self.assertEqual(run_tlc.exit_code_for(result), 1)
-            self.assertIn("SHA-256 mismatch", result["error_summary"])
+            # Name the jar, so that a system-wide jar cannot satisfy this test.
+            mismatch = f"SHA-256 mismatch at {corrupt_jar.resolve()}"
+            self.assertIn(mismatch, result["error_summary"])
             self.assertFalse(sentinel.exists(), "Corrupted jar must never be executed")
 
             proc = _run_cli([str(spec), "--strict"], env=env)
             self.assertEqual(proc.returncode, 1)
             payload = json.loads(proc.stdout)
             self.assertEqual(payload["status"], "error")
+            self.assertIn(mismatch, payload["error_summary"])
             self.assertFalse(sentinel.exists(), "Corrupted jar must never be executed")
 
     def test_fetch_tlc_jar_bad_digest_deletes_temp_and_leaves_cache_clean(self) -> None:
