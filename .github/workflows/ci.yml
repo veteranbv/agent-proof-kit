@@ -45,11 +45,8 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Set up Java
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '21'
+      - name: Use the runner's Java 21
+        run: echo "JAVA_HOME=${JAVA_HOME_21_X64:-${JAVA_HOME_21_arm64:?}}" >> "$GITHUB_ENV"
 
       - name: Fetch pinned TLC jar
         run: python3 -I tools/tla/kit.py fetch-tlc
@@ -87,11 +84,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Java
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '21'
+      - name: Use the runner's Java 21
+        run: echo "JAVA_HOME=${JAVA_HOME_21_X64:-${JAVA_HOME_21_arm64:?}}" >> "$GITHUB_ENV"
 
       - name: Fetch and verify with TLC version
         env:
@@ -130,11 +124,8 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Set up Java
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '21'
+      - name: Use the runner's Java 21
+        run: echo "JAVA_HOME=${JAVA_HOME_21_X64:-${JAVA_HOME_21_arm64:?}}" >> "$GITHUB_ENV"
 
       - name: Test standalone adoption in scratch Python and Node repos
         run: |
