@@ -12,7 +12,7 @@ Every CLI entrypoint (`kit.py`, `run_tlc.py`, `check_spec_drift.py`,
 | Exit code | Meaning | Examples |
 | --- | --- | --- |
 | `0` | Pass | All models passed TLC with complete coverage and zero dead actions; anchors and drift checks passed; `tla.lock.json` matched; demo baselines passed and every mutation was caught; or `--check-only` found a verified backend |
-| `1` | Runtime or usage error | Missing or SHA-256-mismatched `tla2tools.jar`, TLA+ syntax or config error, TLC timeout, invalid CLI flags (`--with`, contradictory `--require-lock` + `--allow-missing-lock`), malformed lockfile, or Git failure |
+| `1` | Runtime or usage error | Missing or SHA-256-mismatched `tla2tools.jar`, TLA+ syntax or config error, an expression that TLC cannot evaluate, TLC timeout, invalid CLI flags (`--with`, contradictory `--require-lock` + `--allow-missing-lock`), malformed lockfile, or Git failure |
 | `2` | Verification or drift finding | Invariant violation, deadlock, dead action (`total == 0`), incomplete or unrecognized strict coverage block, zero models or orphan `.tla`/`.cfg`, untracked `.tla`/`.cfg` files during `verify`, stale covered code, broken or ambiguous `file:line` anchor, unanchored spec under `--strict`, whitespace-only PR spec diff, `tla.lock.json` regression, incomplete or tampered `.vendor-manifest.json`, or a demo mutant that survived testing or failed via syntax/import error instead of an assertion failure |
 
 Scripts and CI jobs can distinguish broken tooling (`1`) from genuine model,

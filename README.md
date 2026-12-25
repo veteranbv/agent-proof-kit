@@ -181,7 +181,7 @@ See [docs/adopting.md](docs/adopting.md) for modular `--with` adoption,
 | Seeded mutation passes or hits a syntax/import error in `demo` | Fails mutation proof (requires real assertion failure, 0 errors) | `2` |
 | Missing or tampered file in `tools/tla/.vendor-manifest.json` | Fails `verify-vendor` in CI | `2` |
 | Missing or SHA-256-mismatched `tla2tools.jar` | Refuses to invoke Java | `1` |
-| TLA+ syntax error, config error, invalid `--with`, contradictory lock flags, or timeout | Fails with error summary | `1` |
+| TLA+ syntax error, config error, invalid `--with`, contradictory lock flags, or timeout | Fails with the reason, and the place in the spec if TLC names one | `1` |
 
 Full contract in [docs/semantics.md](docs/semantics.md).
 

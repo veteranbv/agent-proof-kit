@@ -466,9 +466,14 @@ class KitDemoAndLockTests(unittest.TestCase):
         for command in ("lock", "verify"):
             for flags, seconds in (([], 60), (["--timeout", "300"], 300)):
                 with self.subTest(command=command, flags=flags):
-                    with tempfile.TemporaryDirectory() as td, mock.patch.object(
-                        kit.run_tlc, "run_all_models", return_value=stopped
-                    ) as run, mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+                    with (
+                        tempfile.TemporaryDirectory() as td,
+                        mock.patch.object(
+                            kit.run_tlc, "run_all_models", return_value=stopped
+                        ) as run,
+                        mock.patch("sys.stdout"),
+                        mock.patch("sys.stderr"),
+                    ):
                         code = kit.main([command, "--repo", td, *flags])
                     self.assertEqual(code, 1)
                     self.assertEqual(run.call_args.kwargs["timeout"], seconds)

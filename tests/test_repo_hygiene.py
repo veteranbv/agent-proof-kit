@@ -340,7 +340,9 @@ class RepoHygieneTests(unittest.TestCase):
                     )
                 self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
                 self.assertIn(message, proc.stderr)
-                self.assertEqual("::warning::" in proc.stdout, bool(message) and not expected)
+                self.assertEqual(
+                    "::warning::" in proc.stdout, bool(message) and not expected
+                )
                 self.assertEqual("verified" in proc.stdout, fetch_code == 0)
 
     def test_docs_clone_the_newest_release_in_the_changelog(self) -> None:
