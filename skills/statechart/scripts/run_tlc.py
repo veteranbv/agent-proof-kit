@@ -1543,7 +1543,9 @@ def _list_repo_files(repo: Path) -> Tuple[List[str], bool]:
             proc = subprocess.run(
                 ["git", "--literal-pathspecs", "-C", str(repo), "ls-files", "-z"],
                 capture_output=True,
-                text=True,
+                # A file name on Linux can hold any byte.
+                encoding=sys.getfilesystemencoding(),
+                errors="surrogateescape",
                 timeout=GIT_TIMEOUT_SECONDS,
                 check=False,
             )

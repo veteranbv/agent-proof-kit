@@ -5,12 +5,14 @@ from __future__ import annotations
 import importlib
 import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Dict, Optional, Sequence
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -27,10 +29,13 @@ def _load_drift() -> Any:
 check_spec_drift: Any = _load_drift()
 
 
-def _run_cli(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+def _run_cli(
+    args: Sequence[str], env: Optional[Dict[str, str]] = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-I", str(DRIFT_SCRIPT), *args],
         cwd=str(REPO_ROOT),
+        env={**os.environ, **(env or {})},
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -804,6 +809,158 @@ class CheckSpecDriftTests(unittest.TestCase):
             _git(repo, "checkout", "main")
             _git(repo, "merge", "--no-ff", "-m", "Merge code-only", "code-only")
             self.assertEqual(check(), 2)
+
+
+class CheckSpecDriftEnvironmentTests(unittest.TestCase):
+    """The result does not depend on the person, the machine or the Git settings."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="tla-drift-env-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.repo = self.root / "Repo"
+        _init_git_repo(self.repo)
+        self.code = self.repo / "src" / "app.py"
+        self.spec = self.repo / "specs" / "App.tla"
+        for path, text in (
+            (self.code, "X = 1\n"),
+            (self.spec, "---- MODULE App ----\n\\* @covers: src/app.py\n====\n"),
+        ):
+            path.parent.mkdir()
+            path.write_text(text, encoding="utf-8")
+        _commit_all(self.repo, "Add app and spec")
+
+    def _drift(
+        self, *args: str, env: Optional[Dict[str, str]] = None
+    ) -> subprocess.CompletedProcess[str]:
+        return _run_cli(["--repo", str(self.repo), "--strict", *args], env)
+
+    def _edit(self, path: Path, line: str) -> None:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(line)
+
+    def test_a_diff_tool_does_not_decide_whether_the_spec_changed(self) -> None:
+        _git(self.repo, "checkout", "-b", "feature")
+        self._edit(self.code, "Y = 2\n")
+        self._edit(self.spec, "   \n")
+        _commit_all(self.repo, "Change the code and only a space in the spec")
+        tool = self.root / "tool"
+        tool.write_text("#!/bin/sh\necho changed\n", encoding="utf-8")
+        tool.chmod(0o755)
+        self.assertEqual(self._drift("--pr-base", "main").returncode, 2)
+        with self.subTest("environment"):
+            proc = self._drift(
+                "--pr-base", "main", env={"GIT_EXTERNAL_DIFF": str(tool)}
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout)
+        with self.subTest("setting"):
+            _git(self.repo, "config", "diff.external", str(tool))
+            self.assertEqual(self._drift("--pr-base", "main").returncode, 2)
+            _git(self.repo, "config", "--unset", "diff.external")
+        with self.subTest("converter that hides the change"):
+            _git(self.repo, "config", "diff.tla.textconv", "true")
+            (self.repo / ".git" / "info" / "attributes").write_text("*.tla diff=tla\n")
+            self._edit(self.spec, "\\* Reviewed for Y.\n")
+            _commit_all(self.repo, "Change the spec")
+            proc = self._drift("--pr-base", "main")
+            self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen")
+    def test_a_shown_signature_is_not_read_as_a_commit(self) -> None:
+        key = self.root / "key"
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True
+        )
+        signers = self.root / "signers"
+        signers.write_text(f"test@example.com {key.with_suffix('.pub').read_text()}")
+        for name, value in (
+            ("gpg.format", "ssh"),
+            ("user.signingkey", str(key)),
+            ("gpg.ssh.allowedSignersFile", str(signers)),
+            ("log.showSignature", "true"),
+        ):
+            _git(self.repo, "config", name, value)
+        self._edit(self.spec, "\\* Reviewed.\n")
+        _git(self.repo, "commit", "-a", "-S", "-m", "Sign this one")
+        self.assertIn("Good", _git(self.repo, "log", "-n", "1", "--format=%H"))
+        proc = self._drift()
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    def test_a_file_name_that_is_not_utf_8_is_no_problem(self) -> None:
+        blob = _git(self.repo, "hash-object", "-w", "src/app.py")
+        subprocess.run(
+            ["git", "-C", str(self.repo), "update-index", "-z", "--index-info"],
+            input=f"100644 {blob}\tdocs/caf".encode() + b"\xe9.txt\0",
+            check=True,
+        )
+        _git(self.repo, "commit", "-m", "Add a Latin-1 file name")
+        proc = self._drift()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr[-300:])
+        subprocess.run(
+            ["git", "-C", str(self.repo), "update-index", "-z", "--index-info"],
+            input=f"100644 {blob}\tcaf".encode() + b"\xe9/app.py\0",
+            check=True,
+        )
+        self._edit(self.spec, "\\* `app.py:1`\n")
+        _git(self.repo, "add", "specs/App.tla")
+        _git(self.repo, "commit", "-m", "Refer to one of two files")
+        proc = self._drift("--format", "text")
+        self.assertEqual(proc.returncode, 2, proc.stderr[-300:])
+        self.assertIn("could be caf\\udce9/app.py or src/app.py", proc.stdout)
+
+    def test_a_git_problem_is_reported_with_its_reason(self) -> None:
+        other_owner = {
+            "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1",
+            # GitHub's runners set safe.directory to "*".
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+        }
+        cases = {
+            "git was not found": (self.repo, {"PATH": str(self.root)}),
+            "dubious ownership": (self.repo, other_owner),
+            f"inside the Git repository {self.repo}. Pass --repo {self.repo}": (
+                self.repo / "src",
+                {},
+            ),
+            "not a git repository": (self.root, {}),
+        }
+        for expected, (repo, env) in cases.items():
+            with self.subTest(expected):
+                proc = _run_cli(["--repo", str(repo), "--format", "text"], env)
+                self.assertEqual(proc.returncode, 1, proc.stdout)
+                self.assertTrue(proc.stderr.startswith("error: "), proc.stderr[-300:])
+                self.assertIn(expected, proc.stderr)
+
+    def test_a_git_call_that_hangs_is_an_error(self) -> None:
+        with mock.patch.object(
+            check_spec_drift.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired("git", 15),
+        ):
+            payload, code = check_spec_drift.run_drift_check(self.repo)
+        self.assertEqual(code, 1)
+        self.assertIn("longer than 15 seconds", payload["error"])
+
+    def test_the_path_may_be_written_in_another_letter_case(self) -> None:
+        other = self.root / "repo"
+        if not other.exists():
+            self.skipTest("This file system tells Repo and repo apart")
+        proc = _run_cli(["--repo", str(other), "--strict"])
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    def test_text_output_says_what_to_look_at(self) -> None:
+        (self.repo / "lib").mkdir()
+        (self.repo / "lib" / "app.py").write_text("Z = 1\n", encoding="utf-8")
+        (self.repo / "specs" / "Loose.tla").write_text("---- MODULE Loose ----\n====\n")
+        self._edit(self.spec, "\\* `app.py:1`\n")
+        _commit_all(self.repo, "Add a second app.py")
+        first = self._drift("--format", "text").stdout
+        self.assertIn("app.py:1: could be lib/app.py or src/app.py", first)
+        self.assertIn("names no tracked source file", first)
+        self._edit(self.code, "Y = 2\n")
+        sha = _commit_all(self.repo, "Change the code")
+        second = self._drift("--format", "text").stdout
+        self.assertIn(f"src/app.py changed after the spec (commit {sha[:12]})", second)
 
 
 if __name__ == "__main__":
