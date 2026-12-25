@@ -18,7 +18,7 @@ All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are document
 - `run_tlc.py` gives each TLC run its own Java temp folder. TLC 1.7.4 unpacks `Naturals.tla` and the other standard modules into the shared one, so two checks at the same time could read half-written files and report a syntax error in a correct spec.
 - `kit.py verify` and `kit.py lock` accept `--timeout` up to 600 seconds. A model that needs more than 60 seconds could not be verified or locked at all.
 - The pinned checksum of TLC 1.8.0 matches the build that upstream published on 2026-12-24.
-- `check_spec_drift.py --pr-base` ignores an external diff tool such as `difftastic`, set in `diff.external` or `GIT_EXTERNAL_DIFF`. With one, Git reported every spec as changed, so a stale spec passed. CI was not affected.
+- `check_spec_drift.py --pr-base` ignores an external diff tool such as `difftastic`, set in `diff.external` or `GIT_EXTERNAL_DIFF`. With one, an edit that changed only spaces in the spec counted as an update, so a stale spec passed. CI was not affected.
 - `check_spec_drift.py` works with `log.showSignature` turned on and a signed commit. It read the signature line as a commit and stopped with an error.
 - `kit.py demo` works with `FORCE_COLOR=1` on Python 3.14 and later. The colors hid the failed test, so the demo reported that the mutation was not caught.
 - `verify` and `drift` accept a repository that tracks a file name that is not UTF-8. They stopped with a traceback, and so they did without Git.
