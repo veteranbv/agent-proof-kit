@@ -461,6 +461,26 @@ class KitDemoAndLockTests(unittest.TestCase):
             (base / "tla.lock.json").write_text(json.dumps(lock), encoding="utf-8")
             self.assertEqual(verify(base)[0], 1)
 
+    def test_lock_and_verify_pass_the_timeout_on_to_tlc(self) -> None:
+        stopped = {"status": "error", "error_summary": "stopped here"}
+        for command in ("lock", "verify"):
+            for flags, seconds in (([], 60), (["--timeout", "300"], 300)):
+                with self.subTest(command=command, flags=flags):
+                    with (
+                        tempfile.TemporaryDirectory() as td,
+                        mock.patch.object(
+                            kit.run_tlc, "run_all_models", return_value=stopped
+                        ) as run,
+                        mock.patch("sys.stdout"),
+                        mock.patch("sys.stderr"),
+                    ):
+                        code = kit.main([command, "--repo", td, *flags])
+                    self.assertEqual(code, 1)
+                    self.assertEqual(run.call_args.kwargs["timeout"], seconds)
+            proc = _run_kit([command, "--timeout", "601"])
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("timeout must be between 1 and 600", proc.stderr)
+
     def test_a_string_cannot_hide_a_violated_invariant(self) -> None:
         # TLC 1.7.4 passes all of these. It stops at the first two strings, and the last
         # one runs from the backtick to the apostrophe.

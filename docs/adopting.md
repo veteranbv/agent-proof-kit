@@ -71,6 +71,10 @@ The default is TLC 1.7.4, a release file that does not change. If a `.cfg` needs
 whenever its `master` branch changes. The download then fails the checksum until a
 newer kit release pins the new build.
 
+Each model may run for 60 seconds. If yours needs more, use smaller constants in
+the `.cfg`, or pass `--timeout` (up to 600) to `lock` and `verify`, in
+`.github/workflows/tla.yml` too.
+
 ### Wire Into Node/TypeScript or Python
 
 For Node/TypeScript repos, add a script to `package.json`:

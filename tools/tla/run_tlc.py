@@ -42,6 +42,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Iterator, List, NoReturn, Optional, Sequence, Set, Tuple
 
 MAX_COUNTEREXAMPLE_STATES = 50
+MAX_SUMMARY_CHARS = 500
 MAX_WORKERS = 32
 MAX_TIMEOUT = 600
 GIT_TIMEOUT_SECONDS = 15
@@ -88,6 +89,13 @@ TRACE_MARKERS = (
     "The behavior up to this point is:",
     "The following behavior constitutes a counter-example:",
 )
+SANY_MESSAGE_COUNT_RE = re.compile(r"^\*\*\* (?:Errors|Abort messages): (\d+)$")
+SANY_BAD_MODULE_RE = re.compile(r"^Could not parse module (\S+) from file ")
+EVAL_POSITION_RE = re.compile(r"^\d+\. Line (\d+, column \d+ to line .+ in \S+)$")
+# TLC could not evaluate an expression in the spec. That is no verdict on the rule,
+# although TLC prints the states that lead to it like a counterexample.
+EVAL_FAILURE_RETURN_CODES = (75, 76, 77)
+FAILED_ASSERT = "The first argument of Assert evaluated to FALSE"
 UNSUPPORTED_SPEC_TE_RE = re.compile(
     r"unrecognized option:\s*-noGenerateSpecTE\b", re.IGNORECASE
 )
@@ -925,25 +933,56 @@ def find_cfg_stop(cfg: Path) -> Optional[str]:
     return None
 
 
-def extract_error_summary(output: str) -> Optional[str]:
-    """Return the first meaningful diagnostic line from TLC output."""
-    for line in output.splitlines():
-        stripped = line.strip()
-        if not stripped:
+def _joined_message(lines: Sequence[str]) -> str:
+    """Join lines up to a blank one or the start of the next message."""
+    taken: List[str] = []
+    for line in lines:
+        if not line or line.startswith(("Error:", *TRACE_STOP_PREFIXES)):
+            break
+        taken.append(line)
+    return " ".join(taken)
+
+
+def _sany_message(lines: Sequence[str]) -> Optional[str]:
+    """Return the first message the TLA+ parser lists, with its place in the spec."""
+    for idx, line in enumerate(lines):
+        count = SANY_MESSAGE_COUNT_RE.match(line)
+        if count is None:
             continue
-        if stripped.startswith(
-            (
-                "Error:",
-                "Semantic errors:",
-                "Parsing or semantic analysis failed",
-                "Lexical error",
-                "Encountered ",
-                "***Parse Error***",
-            )
-        ):
-            if any(marker in stripped for marker in TRACE_MARKERS):
-                continue
-            return stripped
+        # A blank line, the place, a blank line, then the message.
+        place = _joined_message(lines[idx + 2 :])
+        message = _joined_message(lines[idx + 4 :])
+        if place.startswith("line "):
+            message = f"Semantic error at {place}: {message}"
+        more = f" (first of {count.group(1)})" if count.group(1) != "1" else ""
+        return message + more
+    return None
+
+
+def extract_error_summary(output: str) -> Optional[str]:
+    """Return TLC's first error on one line, with its reason and its place in the spec."""
+    lines = [line.strip() for line in output.splitlines()]
+    bad_module = next(filter(None, map(SANY_BAD_MODULE_RE.match, lines)), None)
+    in_module = f" in module {bad_module.group(1)}" if bad_module else ""
+    for idx, line in enumerate(lines):
+        if line == "***Parse Error***":
+            return f"Parse error{in_module}: {_joined_message(lines[idx + 1 :])}"
+        if line.startswith("Lexical error"):
+            return line.replace("Lexical error", f"Lexical error{in_module}", 1)
+        if line == "Semantic errors:" or "Parsing or semantic analysis failed" in line:
+            return _sany_message(lines) or line
+        if not line.startswith("Error:") or any(m in line for m in TRACE_MARKERS):
+            continue
+        if "is violated by the initial state:" in line:
+            return line
+        summary = f"{line} {_joined_message(lines[idx + 1 :])}".rstrip()
+        if len(summary) > MAX_SUMMARY_CHARS:
+            summary = summary[:MAX_SUMMARY_CHARS] + "..."
+        positions = [m for m in map(EVAL_POSITION_RE.match, lines) if m]
+        if positions:
+            # TLC lists the nested expressions from the outside in.
+            summary += f" At line {positions[-1].group(1)}."
+        return summary
     return None
 
 
@@ -982,6 +1021,8 @@ def parse_tlc_output(stdout: str, stderr: str, returncode: int) -> Dict[str, Any
         status = "syntax_error"
     elif returncode == 11 or "Error: Deadlock reached." in combined:
         status = "deadlock"
+    elif returncode in EVAL_FAILURE_RETURN_CODES and FAILED_ASSERT not in combined:
+        status = "error"
     elif (
         returncode in (10, 12, 13, 14)
         or violated_invariant is not None
@@ -1285,6 +1326,12 @@ def run_model_check(
         workdir = Path(tmp_root)
         metadir = workdir / "states"
         metadir.mkdir()
+        java_tmp = workdir / "java-tmp"
+        java_tmp.mkdir()
+        if "tlc2.TLC" in prefix:
+            # TLC 1.7.4 unpacks Naturals.tla and the like into this folder. In the
+            # shared one, runs at the same time read each other's half-written files.
+            prefix.insert(prefix.index("tlc2.TLC"), f"-Djava.io.tmpdir={java_tmp}")
 
         # Copy sibling .tla and .cfg modules into the isolated temp workdir so
         # local EXTENDS work and TLC never writes states/ or *_TTrace_* into
@@ -1318,11 +1365,15 @@ def run_model_check(
             cmd.append(resolved_spec.name)
             return cmd
 
+        timed_out = (
+            f"TLC timed out after {timeout}s. Pass a longer --timeout (up to "
+            f"{MAX_TIMEOUT} seconds) or use smaller constants in the .cfg."
+        )
         for include_no_spec_te in attempts:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return _error_result(
-                    f"TLC timed out after {timeout}s.",
+                    timed_out,
                     status="timeout",
                     backend=backend_kind,
                     spec=resolved_spec,
@@ -1353,7 +1404,7 @@ def run_model_check(
             except subprocess.TimeoutExpired:
                 _terminate_process_group(proc)
                 return _error_result(
-                    f"TLC timed out after {timeout}s.",
+                    timed_out,
                     status="timeout",
                     backend=backend_kind,
                     spec=resolved_spec,

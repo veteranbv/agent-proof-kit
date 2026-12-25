@@ -6,6 +6,7 @@ import hashlib
 import importlib
 import io
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -466,6 +467,194 @@ class RunTlcConfigReadTests(unittest.TestCase):
         ):
             with self.subTest(settings):
                 self.assertEqual(self._check(settings)["status"], "unavailable")
+
+
+class RunTlcErrorSummaryTests(unittest.TestCase):
+    """A broken spec is reported with TLC's reason and the place, not only its headline."""
+
+    def _run(
+        self, body: str, settings: str = "INVARIANT Safe\n", extends: str = "Naturals"
+    ) -> Dict[str, Any]:
+        with tempfile.TemporaryDirectory(prefix="tla-test-summary-") as td:
+            spec = Path(td) / "Demo.tla"
+            spec.write_text(
+                f"---- MODULE Demo ----\nEXTENDS {extends}\nVARIABLE x\nInit == x = 0\n"
+                f"Next == x < 3 /\\ x' = x + 1\nSafe == x < 9\n{body}====\n",
+                encoding="utf-8",
+            )
+            spec.with_suffix(".cfg").write_text(
+                f"INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n{settings}",
+                encoding="utf-8",
+            )
+            (Path(td) / "Helper.tla").write_text(
+                "---- MODULE Helper ----\nZ === 1\n====\n", encoding="utf-8"
+            )
+            result: Dict[str, Any] = run_tlc.run_model_check(spec=spec)
+            return result
+
+    def test_a_spec_that_does_not_parse_says_why_and_where(self) -> None:
+        _require_verified_tlc(self)
+        cases = {
+            ("Foo == Bar + 1\n", "Naturals"): (
+                "Semantic error at line 7, col 8 to line 7, col 10 of module Demo: "
+                "Unknown operator: `Bar'."
+            ),
+            ("Foo == Bar\nBaz == Qux\n", "Naturals"): (
+                "Semantic error at line 7, col 8 to line 7, col 10 of module Demo: "
+                "Unknown operator: `Bar'. (first of 2)"
+            ),
+            ("Foo === 1\n", "Naturals"): (
+                'Parse error in module Demo: Was expecting "==== or more Module body" '
+                'Encountered "1" at line 7, column 9 and token "="'
+            ),
+            ("", "Naturals, Helper"): (
+                'Parse error in module Helper: Was expecting "==== or more Module body" '
+                'Encountered "1" at line 2, column 7 and token "="'
+            ),
+            ("Foo == \u201ca\u201d\n", "Naturals"): (
+                "Lexical error in module Demo at line 7, column 8."
+            ),
+            ("", "Naturals, Common"): (
+                "Cannot find source file for module Common imported in module Demo."
+            ),
+        }
+        for (body, extends), expected in cases.items():
+            with self.subTest(body=body, extends=extends):
+                result = self._run(body, extends=extends)
+                self.assertEqual(result["status"], "syntax_error")
+                self.assertEqual(run_tlc.exit_code_for(result), 1)
+                if expected.startswith("Lexical"):
+                    self.assertTrue(result["error_summary"].startswith(expected))
+                else:
+                    self.assertEqual(result["error_summary"], expected)
+
+    def test_a_cfg_error_is_reported_in_full(self) -> None:
+        _require_verified_tlc(self)
+        cases = {
+            "INVARIANT Sfae\n": "The invariant Sfae specified in the configuration file "
+            "is not defined in the specification.",
+            "INVARIENT Safe\n": "TLC found an error in the configuration file at line 4 "
+            "It was expecting a keyword, but did not find it.",
+        }
+        for settings, expected in cases.items():
+            with self.subTest(settings):
+                result = self._run("", settings)
+                self.assertEqual(run_tlc.exit_code_for(result), 1)
+                self.assertTrue(
+                    result["error_summary"].endswith(expected), result["error_summary"]
+                )
+
+    def test_an_expression_that_tlc_cannot_evaluate_is_an_error_with_its_place(
+        self,
+    ) -> None:
+        _require_verified_tlc(self)
+        cases = {
+            # In the first state, and only after two steps. The trace of the second one
+            # does not make it a violation.
+            'Bad == x + "a" = 1\n': (
+                "Cannot cast tlc2.value.impl.StringValue to tlc2.value.impl.IntValue "
+                "While working on the initial state: x = 0 "
+                "At line 7, column 8 to line 7, column 14 in Demo."
+            ),
+            'Bad == x = 2 => x + "a" = 1\n': (
+                "Cannot cast tlc2.value.impl.StringValue to tlc2.value.impl.IntValue"
+            ),
+        }
+        for body, expected in cases.items():
+            with self.subTest(body):
+                result = self._run(body, "INVARIANT Bad\n")
+                self.assertEqual(result["status"], "error")
+                self.assertEqual(run_tlc.exit_code_for(result), 1)
+                self.assertTrue(
+                    result["error_summary"].endswith(expected), result["error_summary"]
+                )
+        self.assertEqual(len(result["counterexample"]), 3)
+
+    def test_a_violation_keeps_its_short_summary_and_exit_code(self) -> None:
+        _require_verified_tlc(self)
+        cases = {
+            ("Bad == x < 2\n", "INVARIANT Bad\n"): "Error: Invariant Bad is violated.",
+            ("Bad == x > 0\n", "INVARIANT Bad\n"): (
+                "Error: Invariant Bad is violated by the initial state:"
+            ),
+            ("Bad == <>(x = 9)\n", "PROPERTY Bad\n"): (
+                "Error: Temporal properties were violated."
+            ),
+            ('Bad == Assert(x < 2, "too big")\n', "INVARIANT Bad\n"): (
+                "Error: Evaluating invariant Bad failed. The first argument of Assert "
+                'evaluated to FALSE; the second argument was: "too big"'
+            ),
+        }
+        for (body, settings), expected in cases.items():
+            with self.subTest(body):
+                result = self._run(body, settings, extends="Naturals, TLC")
+                self.assertEqual(run_tlc.exit_code_for(result), 2)
+                self.assertEqual(result["error_summary"], expected)
+
+    def test_a_huge_state_does_not_flood_the_summary(self) -> None:
+        output = (
+            "Error: current state is not a legal state\nWhile working on the initial "
+            f"state:\nx = {'9' * 5000}\n\nError: The error occurred when TLC was "
+            "evaluating the nested\nexpressions at the following positions:\n"
+            "0. Line 4, column 9 to line 4, column 13 in M\n"
+            "1. Line 7, column 8 to line 7, column 14 in M\n"
+        )
+        summary = run_tlc.extract_error_summary(output)
+        self.assertLess(len(summary), 700)
+        self.assertTrue(
+            summary.endswith("... At line 7, column 8 to line 7, column 14 in M.")
+        )
+
+
+class RunTlcTimeoutTests(unittest.TestCase):
+    def test_a_timeout_says_how_to_allow_more_time(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-test-timeout-") as td:
+            spec = Path(td) / "Demo.tla"
+            spec.write_text("---- MODULE Demo ----\n====\n", encoding="utf-8")
+            spec.with_suffix(".cfg").write_text("INIT Init\n", encoding="utf-8")
+            result = run_tlc.run_model_check(
+                spec=spec,
+                timeout=1,
+                prepared_backend={
+                    "ok": True,
+                    "backend": "jar",
+                    "prefix": ["/bin/sh", "-c", "sleep 30"],
+                },
+            )
+        self.assertEqual(result["status"], "timeout")
+        self.assertEqual(run_tlc.exit_code_for(result), 1)
+        self.assertEqual(
+            result["error_summary"],
+            "TLC timed out after 1s. Pass a longer --timeout (up to 600 seconds) "
+            "or use smaller constants in the .cfg.",
+        )
+
+
+class RunTlcSharedTempTests(unittest.TestCase):
+    def test_a_run_does_not_read_standard_modules_from_the_shared_temp_folder(
+        self,
+    ) -> None:
+        """TLC unpacks Naturals.tla there, so two runs could read each other's half."""
+        _require_verified_tlc(self)
+        with tempfile.TemporaryDirectory(prefix="tla-test-shared-tmp-") as td:
+            shared = Path(td) / "shared"
+            shared.mkdir()
+            for name in ("Naturals", "FiniteSets", "Sequences"):
+                module = shared / f"{name}.tla"
+                module.write_text(f"---- MODULE {name} ----\nhalf ==\n", "utf-8")
+                module.chmod(0o444)
+            shared.chmod(0o555)
+            try:
+                proc = _run_cli(
+                    ["examples/atomic-file-lock/AtomicFileLock.tla", "--strict"],
+                    env={
+                        **os.environ,
+                        "JAVA_TOOL_OPTIONS": f"-Djava.io.tmpdir={shared}",
+                    },
+                )
+            finally:
+                shared.chmod(0o755)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
 class RunTlcCoverageParserTests(unittest.TestCase):

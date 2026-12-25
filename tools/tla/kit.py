@@ -1838,6 +1838,7 @@ def cmd_lock(args: argparse.Namespace) -> int:
         excludes=args.exclude or [],
         lock_file=lock_path if lock_path.is_file() else None,
         strict=True,
+        timeout=args.timeout,
         tla_version=args.tla_version,
         fetch_jar=args.fetch_jar,
         allow_unpinned_jar=args.allow_unpinned_jar,
@@ -2216,6 +2217,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         excludes=excludes,
         lock_file=lock_path if lock_path.is_file() else None,
         strict=True,
+        timeout=args.timeout,
         tla_version=args.tla_version,
         fetch_jar=args.fetch_jar,
         allow_unpinned_jar=args.allow_unpinned_jar,
@@ -2652,6 +2654,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_lock.add_argument("--tla-version", type=str, default=None, help="TLC version.")
     p_lock.add_argument(
+        "--timeout",
+        type=run_tlc.validate_timeout,
+        default=60,
+        help="Time limit for each model in seconds, 1..600 (default: 60).",
+    )
+    p_lock.add_argument(
         "--allow-unpinned-jar",
         action="store_true",
         help="Skip lockfile SHA-256 verification for tla2tools.jar.",
@@ -2684,6 +2692,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Download and verify pinned tla2tools.jar if missing from cache.",
     )
     p_verify.add_argument("--tla-version", type=str, default=None, help="TLC version.")
+    p_verify.add_argument(
+        "--timeout",
+        type=run_tlc.validate_timeout,
+        default=60,
+        help="Time limit for each model in seconds, 1..600 (default: 60).",
+    )
     p_verify.add_argument(
         "--allow-unpinned-jar",
         action="store_true",
