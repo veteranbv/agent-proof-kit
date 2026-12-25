@@ -252,6 +252,132 @@ class InitExistingFilesTests(unittest.TestCase):
         self.assertEqual(self._files(), before)
 
 
+class InitUpgradeTests(unittest.TestCase):
+    """`init --force` without a choice refreshes what is there and adds nothing."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.repo = self.root / "repo"
+        _init_git_repo(self.repo)
+
+    def _init(self, *args: str, repo: Optional[Path] = None) -> Dict[str, Any]:
+        proc = _run_kit(["init", str(repo or self.repo), *args, "--json"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        payload: Dict[str, Any] = json.loads(proc.stdout)
+        return payload
+
+    def _files(self) -> Dict[str, bytes]:
+        return {
+            str(p.relative_to(self.repo)): p.read_bytes()
+            for p in self.repo.rglob("*")
+            if p.is_file() and ".git" not in p.relative_to(self.repo).parts
+        }
+
+    def test_an_upgrade_keeps_the_layers_hosts_and_options(self) -> None:
+        cases = {
+            ("--with", "pbt,guardrails"): ".claude/skills/correct/SKILL.md",
+            ("--host", "cursor"): ".cursor/skills/statechart/SKILL.md",
+            ("--host", "claude", "--with", "tla"): "tools/tla/kit.py",
+            ("--no-skills", "--no-workflow", "--with", "tla"): "tools/tla/kit.py",
+            (): ".github/workflows/tla.yml",
+        }
+        for number, (choice, sample) in enumerate(cases.items()):
+            with self.subTest(choice):
+                self.repo = self.root / f"repo-{number}"
+                self.repo.mkdir()
+                self._init(*choice)
+                before = self._files()
+                (self.repo / sample).write_text("old release\n", encoding="utf-8")
+                self._init("--force")
+                after = self._files()
+                self.assertEqual(sorted(after), sorted(before))
+                self.assertEqual(after, before)
+
+    def test_a_choice_still_adds_layers_and_hosts(self) -> None:
+        self._init("--with", "pbt", "--host", "claude")
+        added = self._init("--force", "--with", "all")
+        self.assertEqual(added["effective_layers"], list(kit.ALL_LAYERS))
+        self.assertTrue((self.repo / "tools" / "tla" / "kit.py").is_file())
+        self.assertTrue((self.repo / ".claude/skills/correct/SKILL.md").is_file())
+        self.assertFalse((self.repo / ".agents").exists())
+        self._init("--force", "--host", "cursor")
+        self.assertTrue((self.repo / ".cursor/skills/correct/SKILL.md").is_file())
+
+    def test_init_without_force_still_means_all_layers(self) -> None:
+        self._init("--with", "guardrails", "--no-skills")
+        self.assertEqual(self._init()["layers"], list(kit.ALL_LAYERS))
+        self.assertTrue((self.repo / ".claude/skills/correct/SKILL.md").is_file())
+
+    def test_a_host_adds_skills_to_a_repo_that_had_none(self) -> None:
+        self._init("--with", "guardrails", "--no-skills")
+        self._init("--force", "--host", "claude")
+        self.assertTrue((self.repo / ".claude/skills/correct/SKILL.md").is_file())
+        self.assertFalse((self.repo / "tools").exists())
+
+    def test_force_in_a_repo_without_the_kit_installs_everything(self) -> None:
+        self.assertEqual(self._init("--force")["layers"], list(kit.ALL_LAYERS))
+        self.assertTrue((self.repo / ".claude/skills/correct/SKILL.md").is_file())
+        self.assertTrue((self.repo / ".github/workflows/tla.yml").is_file())
+
+    def test_force_finishes_an_install_that_was_interrupted(self) -> None:
+        """`init` writes the AGENTS.md block last, so without it nobody chose this."""
+        self._init("--with", "tla", "--host", "claude", "--no-workflow")
+        (self.repo / "AGENTS.md").write_text("# My own notes\n", encoding="utf-8")
+        self.assertEqual(self._init("--force")["layers"], list(kit.ALL_LAYERS))
+        self.assertTrue((self.repo / ".agents/skills/correct/SKILL.md").is_file())
+        self.assertTrue((self.repo / ".github/workflows/tla.yml").is_file())
+
+    def test_an_upgrade_from_tla_agent_kit_keeps_to_tla(self) -> None:
+        self._init("--with", "tla")
+        (self.repo / "AGENTS.md").write_text(
+            f"{kit.LEGACY_AGENTS_BEGIN_MARKER}\n{kit.LEGACY_AGENTS_END_MARKER}\n"
+        )
+        self.assertEqual(self._init("--force")["layers"], ["tla"])
+
+    def test_an_upgrade_puts_back_a_skill_that_got_lost(self) -> None:
+        self._init("--with", "pbt", "--host", "claude")
+        shutil.rmtree(self.repo / ".claude")
+        self.assertEqual(self._init("--force")["layers"], ["pbt"])
+        skill = self.repo / ".claude/skills/property-based-testing/SKILL.md"
+        self.assertTrue(skill.is_file())
+
+    def test_an_upgrade_replaces_a_broken_link_to_the_workflow(self) -> None:
+        self._init("--with", "tla")
+        workflow = self.repo / ".github/workflows/tla.yml"
+        workflow.unlink()
+        workflow.symlink_to("gone.yml")
+        self._init("--force")
+        self.assertTrue(workflow.is_file())
+
+    def test_replace_without_a_choice_means_all_layers(self) -> None:
+        self._init("--with", "pbt")
+        replaced = self._init("--force", "--replace")
+        self.assertEqual(replaced["layers"], list(kit.ALL_LAYERS))
+
+    def test_tla_in_a_folder_of_a_repo_is_refused_before_any_write(self) -> None:
+        """GitHub reads workflows from the top folder only, and verify needs it too."""
+        folder = self.repo / "packages" / "app"
+        folder.mkdir(parents=True)
+        for args in ((), ("--with", "tla"), ("--no-workflow",)):
+            with self.subTest(args):
+                proc = _run_kit(["init", str(folder), *args])
+                self.assertEqual(proc.returncode, 1, proc.stdout)
+                self.assertIn(f"inside the Git repository {self.repo}.", proc.stderr)
+                self.assertEqual(list(folder.iterdir()), [])
+        self._init("--with", "pbt", repo=folder)
+        nested = self.repo / "nested"
+        _init_git_repo(nested)
+        self._init("--with", "tla", repo=nested)
+
+    def test_a_folder_without_git_is_told_to_run_git_init(self) -> None:
+        plain = self.root / "plain"
+        plain.mkdir()
+        self.assertIn("git init", " ".join(self._init(repo=plain)["next_steps"]))
+        self.assertNotIn("git init", " ".join(self._init()["next_steps"]))
+
+
 class DoctorReportTests(unittest.TestCase):
     """Each line of the report is about its own tool, whichever one fails."""
 

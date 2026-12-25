@@ -183,6 +183,8 @@ their own, list them under `helper_modules` in `tla.lock.json`:
 
 Declared helper modules are skipped as standalone runnable models while still
 preventing arbitrary unconfigured `.tla` files from slipping past verification.
+Keep a helper module in the same folder as the specs that `EXTENDS` it. TLC does
+not look in other folders.
 
 ## Merge Behavior in CI
 
@@ -226,6 +228,10 @@ When a new release tag of `agent-proof-kit` ships:
 ```sh
 /tmp/agent-proof-kit/bin/proof-kit init --force /path/to/your-repo
 ```
+
+Without `--with` and `--host`, an upgrade refreshes the layers and skill folders
+your repository already has. Pass `--with` to add a layer or `--host` to add a
+folder.
 
 Existing `<!-- tla-agent-kit:begin -->` blocks in `AGENTS.md` are replaced in
 place with `<!-- agent-proof-kit:begin -->` automatically, and `bin/tla-kit`
