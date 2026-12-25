@@ -1326,6 +1326,12 @@ def run_model_check(
         workdir = Path(tmp_root)
         metadir = workdir / "states"
         metadir.mkdir()
+        java_tmp = workdir / "java-tmp"
+        java_tmp.mkdir()
+        if "tlc2.TLC" in prefix:
+            # TLC 1.7.4 unpacks Naturals.tla and the like into this folder. In the
+            # shared one, runs at the same time read each other's half-written files.
+            prefix.insert(prefix.index("tlc2.TLC"), f"-Djava.io.tmpdir={java_tmp}")
 
         # Copy sibling .tla and .cfg modules into the isolated temp workdir so
         # local EXTENDS work and TLC never writes states/ or *_TTrace_* into

@@ -15,6 +15,7 @@ All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are document
 - A missing or outdated `tla2tools.jar` error says how to download the pinned one. The skills `state-machine-audit` and `statechart` name `--fetch-jar` too. With only the skills installed, nothing pointed to it, and the audit went on without TLC.
 - An error in a spec is reported with TLC's reason and the place, such as ``Semantic error at line 7, col 8 to line 7, col 10 of module Queue: Unknown operator: `Bar'.`` The summary stopped at the first line of TLC's message, so `verify` printed only `Semantic errors:` or `***Parse Error***`.
 - `run_tlc.py` exits `1` with status `error` when TLC cannot evaluate an expression in the spec, such as `x + "a"`. If that happened after the first state, it was reported as a violated rule with exit code `2`. A failed `Assert` is still a violation.
+- `run_tlc.py` gives each TLC run its own Java temp folder. TLC 1.7.4 unpacks `Naturals.tla` and the other standard modules into the shared one, so two checks at the same time could read half-written files and report a syntax error in a correct spec.
 - `kit.py verify` and `kit.py lock` accept `--timeout` up to 600 seconds. A model that needs more than 60 seconds could not be verified or locked at all.
 - The pinned checksum of TLC 1.8.0 matches the build that upstream published on 2026-12-24.
 - The quick start clones the full history. `kit.py verify` stops with an error in a clone made with `--depth 1`.

@@ -6,6 +6,7 @@ import hashlib
 import importlib
 import io
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -627,6 +628,33 @@ class RunTlcTimeoutTests(unittest.TestCase):
             "TLC timed out after 1s. Pass a longer --timeout (up to 600 seconds) "
             "or use smaller constants in the .cfg.",
         )
+
+
+class RunTlcSharedTempTests(unittest.TestCase):
+    def test_a_run_does_not_read_standard_modules_from_the_shared_temp_folder(
+        self,
+    ) -> None:
+        """TLC unpacks Naturals.tla there, so two runs could read each other's half."""
+        _require_verified_tlc(self)
+        with tempfile.TemporaryDirectory(prefix="tla-test-shared-tmp-") as td:
+            shared = Path(td) / "shared"
+            shared.mkdir()
+            for name in ("Naturals", "FiniteSets", "Sequences"):
+                module = shared / f"{name}.tla"
+                module.write_text(f"---- MODULE {name} ----\nhalf ==\n", "utf-8")
+                module.chmod(0o444)
+            shared.chmod(0o555)
+            try:
+                proc = _run_cli(
+                    ["examples/atomic-file-lock/AtomicFileLock.tla", "--strict"],
+                    env={
+                        **os.environ,
+                        "JAVA_TOOL_OPTIONS": f"-Djava.io.tmpdir={shared}",
+                    },
+                )
+            finally:
+                shared.chmod(0o755)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
 class RunTlcCoverageParserTests(unittest.TestCase):
