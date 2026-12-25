@@ -91,10 +91,10 @@ jobs:
         env:
           TLA_VERSION: ${{ matrix.tla_version }}
         run: |
-          if ! python3 -I tools/tla/kit.py fetch-tlc --tla-version "${TLA_VERSION}" 2>fetch-error.txt; then
-            cat fetch-error.txt >&2
+          if ! output="$(python3 -I tools/tla/kit.py fetch-tlc --tla-version "${TLA_VERSION}" 2>&1)"; then
+            echo "${output}" >&2
             # Upstream rebuilds this jar in place, so its checksum goes stale between two pull requests.
-            if [ "${TLA_VERSION}" = "1.8.0" ] && grep -q "SHA-256 mismatch" fetch-error.txt; then
+            if [ "${TLA_VERSION}" = "1.8.0" ] && [[ "${output}" == *"SHA-256 mismatch"* ]]; then
               echo "::warning::TLC 1.8.0 was not tested. Upstream rebuilt the jar, so pin its new SHA-256 in tools/tla/tla2tools.lock.json."
               exit 0
             fi

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -338,6 +339,9 @@ class RepoHygieneTests(unittest.TestCase):
                         timeout=30,
                         check=False,
                     )
+                    # A pull request could commit a link under the name of a file
+                    # the step writes, and so empty kit.py before it runs.
+                    self.assertEqual(os.listdir(td), ["python3"])
                 self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
                 self.assertIn(message, proc.stderr)
                 self.assertEqual(
