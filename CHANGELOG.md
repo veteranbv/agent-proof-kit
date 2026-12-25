@@ -24,6 +24,9 @@ All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are document
 - `verify` and `drift` accept a repository that tracks a file name that is not UTF-8. They stopped with a traceback, and so they did without Git.
 - `check_spec_drift.py` gives Git's own reason when it cannot use the repository, such as `dubious ownership` in a container. It said `Not a git repository` for that and for a subfolder.
 - `check_spec_drift.py --format text` names the file that changed after the spec and the commits, the files an ambiguous anchor could mean, and what a spec without an anchor needs.
+- `init --force` without `--with` and `--host` refreshes the layers and skill folders a repository has. It added all four layers and `.agents/` and `.claude/`, left an old `.cursor/skills` in place, and brought back skills and a workflow left out with `--no-skills` and `--no-workflow`.
+- `init` refuses the `tla` layer in a subfolder of a Git repository. GitHub does not run a workflow there, and `verify` could never pass.
+- `init` says to run `git init` when the target is not a Git repository.
 - The quick start clones the full history. `kit.py verify` stops with an error in a clone made with `--depth 1`.
 
 ## [0.2.2] - 2026-12-24

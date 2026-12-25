@@ -305,6 +305,17 @@ class InitUpgradeTests(unittest.TestCase):
         self._init("--force", "--host", "cursor")
         self.assertTrue((self.repo / ".cursor/skills/correct/SKILL.md").is_file())
 
+    def test_init_without_force_still_means_all_layers(self) -> None:
+        self._init("--with", "guardrails", "--no-skills")
+        self.assertEqual(self._init()["layers"], list(kit.ALL_LAYERS))
+        self.assertTrue((self.repo / ".claude/skills/correct/SKILL.md").is_file())
+
+    def test_a_host_adds_skills_to_a_repo_that_had_none(self) -> None:
+        self._init("--with", "guardrails", "--no-skills")
+        self._init("--force", "--host", "claude")
+        self.assertTrue((self.repo / ".claude/skills/correct/SKILL.md").is_file())
+        self.assertFalse((self.repo / "tools").exists())
+
     def test_force_in_a_repo_without_the_kit_installs_everything(self) -> None:
         self.assertEqual(self._init("--force")["layers"], list(kit.ALL_LAYERS))
         self.assertTrue((self.repo / ".claude/skills/correct/SKILL.md").is_file())
