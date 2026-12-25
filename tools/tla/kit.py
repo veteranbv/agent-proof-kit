@@ -82,6 +82,10 @@ SKILL_LAYERS: Dict[str, Tuple[str, ...]] = {
     ),
 }
 
+NO_SKILLS_NOTE = "Skill bundles: none installed in this repo"
+
+SKILL_HOST_FOLDERS: Tuple[str, ...] = (".agents", ".claude", ".cursor")
+
 ALL_LAYERS: Tuple[str, ...] = ("tla", "pbt", "verify", "guardrails")
 
 SKILL_NAMES: Tuple[str, ...] = (
@@ -230,10 +234,33 @@ def _render_agents_guidance_block(
         )
     else:
         lines.append(
-            "- Skill bundles: none installed in this repo (invoke global skills or re-run `init` without `--no-skills`)."
+            f"- {NO_SKILLS_NOTE} (invoke global skills or re-run `init` without `--no-skills`)."
         )
     lines.append(AGENTS_END_MARKER)
     return "\n".join(lines) + "\n"
+
+
+def _enclosing_git_top(folder: Path) -> Optional[str]:
+    """Return the top folder of the Git repository around folder, or None."""
+    try:
+        rc, out, _ = check_spec_drift._run_git(folder, ["rev-parse", "--show-toplevel"])
+    except RuntimeError:
+        return None
+    return out.rstrip("\n") or None if rc == 0 else None
+
+
+def _agents_text(target_repo: Path) -> str:
+    path = target_repo / "AGENTS.md"
+    return path.read_text("utf-8", errors="replace") if path.is_file() else ""
+
+
+def _existing_skill_roots(target_repo: Path) -> List[Path]:
+    """List the skill folders that already hold a kit skill."""
+    return [
+        root
+        for root in (target_repo / name / "skills" for name in SKILL_HOST_FOLDERS)
+        if any((root / name / "SKILL.md").is_file() for name in SKILL_NAMES)
+    ]
 
 
 def _detect_existing_layers_and_skills(
@@ -248,30 +275,22 @@ def _detect_existing_layers_and_skills(
     ).is_file():
         found_layers.add("tla")
 
-    for skill_root in (
-        target_repo / ".agents" / "skills",
-        target_repo / ".claude" / "skills",
-        target_repo / ".cursor" / "skills",
-    ):
-        if not skill_root.is_dir():
-            continue
+    for skill_root in _existing_skill_roots(target_repo):
         for layer, layer_skills in SKILL_LAYERS.items():
             for skill_name in layer_skills:
                 if (skill_root / skill_name / "SKILL.md").is_file():
                     found_layers.add(layer)
                     found_skills.add(skill_name)
 
-    agents_path = target_repo / "AGENTS.md"
-    if agents_path.is_file():
-        text = agents_path.read_text(encoding="utf-8", errors="replace")
-        m_layers = AGENTS_LAYERS_RE.search(text)
-        if m_layers:
-            for tok in m_layers.group(1).split(","):
-                tok_clean = tok.strip().lower()
-                if tok_clean in SKILL_LAYERS:
-                    found_layers.add(tok_clean)
-        elif LEGACY_AGENTS_BEGIN_MARKER in text:
-            found_layers.add("tla")
+    text = _agents_text(target_repo)
+    m_layers = AGENTS_LAYERS_RE.search(text)
+    if m_layers:
+        for tok in m_layers.group(1).split(","):
+            tok_clean = tok.strip().lower()
+            if tok_clean in SKILL_LAYERS:
+                found_layers.add(tok_clean)
+    elif LEGACY_AGENTS_BEGIN_MARKER in text:
+        found_layers.add("tla")
 
     return found_layers, found_skills
 
@@ -1475,20 +1494,54 @@ def _plan_agents_md_update(
 
 
 def cmd_init(args: argparse.Namespace) -> int:
+    with_layers: Optional[str] = args.with_layers
     try:
-        layers = _parse_layers(getattr(args, "with_layers", "all"))
+        layers = _parse_layers("all" if with_layers is None else with_layers)
     except ValueError as exc:
         if args.json:
             print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
         else:
             print(f"error: {exc}", file=sys.stderr)
         return 1
-    include_tla = "tla" in layers
-    selected_skills = _skills_for_layers(layers)
 
     target_repo = args.target_repo.resolve()
     if not target_repo.is_dir():
         msg = f"Target repository directory not found: {args.target_repo}"
+        if args.json:
+            print(json.dumps({"status": "error", "error": msg}, indent=2))
+        else:
+            print(f"error: {msg}", file=sys.stderr)
+        return 1
+
+    # An upgrade (--force) without a choice refreshes what is installed, no more.
+    # init writes the AGENTS.md block last: without one, an earlier run did not finish.
+    existing_layers, existing_skills = _detect_existing_layers_and_skills(target_repo)
+    block = _agents_text(target_repo)
+    finished = AGENTS_BEGIN_MARKER in block or LEGACY_AGENTS_BEGIN_MARKER in block
+    upgrade = args.force and not args.replace and finished and bool(existing_layers)
+    no_skills: bool = args.no_skills
+    no_workflow: bool = args.no_workflow
+    if upgrade and with_layers is None:
+        layers = tuple(layer for layer in ALL_LAYERS if layer in existing_layers)
+        no_skills = no_skills or (
+            args.host is None and not existing_skills and NO_SKILLS_NOTE in block
+        )
+        workflow = target_repo / ".github" / "workflows" / "tla.yml"
+        no_workflow = no_workflow or not (workflow.exists() or workflow.is_symlink())
+    include_tla = "tla" in layers
+    selected_skills = _skills_for_layers(layers)
+
+    git_top = _enclosing_git_top(target_repo)
+    if (
+        include_tla
+        and git_top is not None
+        and not os.path.samefile(git_top, target_repo)
+    ):
+        msg = (
+            f"{target_repo} is inside the Git repository {git_top}. The tla layer "
+            f"works from the top folder only. Run init on {git_top}, or leave the "
+            "layer out with '--with pbt,verify,guardrails'."
+        )
         if args.json:
             print(json.dumps({"status": "error", "error": msg}, indent=2))
         else:
@@ -1505,9 +1558,9 @@ def cmd_init(args: argparse.Namespace) -> int:
             if not (KIT_ROOT / fname).is_file():
                 missing_sources.append(str(KIT_ROOT / fname))
     workflow_src = KIT_ROOT / "templates" / "workflows" / "tla.yml"
-    if include_tla and not args.no_workflow and not workflow_src.is_file():
+    if include_tla and not no_workflow and not workflow_src.is_file():
         missing_sources.append(str(workflow_src))
-    if not args.no_skills:
+    if not no_skills:
         for name in selected_skills:
             if not (KIT_ROOT / "skills" / name).is_dir():
                 missing_sources.append(str(KIT_ROOT / "skills" / name))
@@ -1542,7 +1595,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     workflow_dst = target_repo / ".github" / "workflows" / "tla.yml"
     if (
         include_tla
-        and not args.no_workflow
+        and not no_workflow
         and (workflow_dst.exists() or workflow_dst.is_symlink())
     ):
         if not args.force:
@@ -1551,14 +1604,17 @@ def cmd_init(args: argparse.Namespace) -> int:
     target_dirs: List[Path] = []
     if include_tla:
         target_dirs.append(dest_tla_dir)
-        if not args.no_workflow:
+        if not no_workflow:
             target_dirs.append(workflow_dst.parent)
 
     skill_roots: List[Path] = []
-    if not args.no_skills:
-        skill_roots = _resolve_skill_targets(
-            host=args.host, user_level=False, project_dir=target_repo
-        )
+    if not no_skills:
+        if upgrade and args.host is None and existing_skills:
+            skill_roots = _existing_skill_roots(target_repo)
+        else:
+            skill_roots = _resolve_skill_targets(
+                host=args.host or "default", user_level=False, project_dir=target_repo
+            )
         for root in skill_roots:
             for name in selected_skills:
                 dst = root / name
@@ -1568,20 +1624,17 @@ def cmd_init(args: argparse.Namespace) -> int:
     agents_link = target_repo / "AGENTS.md"
     # Write through a link such as AGENTS.md -> CLAUDE.md instead of replacing it.
     agents_path = agents_link.resolve()
-    existing_layers, existing_skills = _detect_existing_layers_and_skills(target_repo)
     replace_layers = bool(getattr(args, "replace", False))
     if replace_layers:
         effective_layers = tuple(layers)
-        effective_skills: Tuple[str, ...] = (
-            () if args.no_skills else tuple(selected_skills)
-        )
+        effective_skills: Tuple[str, ...] = () if no_skills else tuple(selected_skills)
     else:
         merged_layer_set = set(layers) | existing_layers
         effective_layers = tuple(
             layer for layer in ALL_LAYERS if layer in merged_layer_set
         )
         merged_skill_set = set(existing_skills)
-        if not args.no_skills:
+        if not no_skills:
             merged_skill_set |= set(selected_skills)
         effective_skills = tuple(s for s in SKILL_NAMES if s in merged_skill_set)
 
@@ -1648,7 +1701,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         manifest_path = dest_tla_dir / ".vendor-manifest.json"
         _atomic_write_text(manifest_path, json.dumps(manifest_data, indent=2) + "\n")
 
-        if not args.no_workflow:
+        if not no_workflow:
             workflow_dst.parent.mkdir(parents=True, exist_ok=True)
             if workflow_dst.is_symlink():
                 workflow_dst.unlink()
@@ -1656,7 +1709,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             workflow_written = str(workflow_dst)
 
     installed_skills: List[Dict[str, str]] = []
-    if not args.no_skills:
+    if not no_skills:
         installed_skills, skill_errors = _install_skills_impl(
             target_roots=skill_roots,
             symlink=False,
@@ -1678,6 +1731,11 @@ def cmd_init(args: argparse.Namespace) -> int:
         p.is_file() and ".git" not in p.parts for p in target_repo.rglob("*.tla")
     )
     next_steps: List[str] = []
+    if include_tla and git_top is None:
+        next_steps.append(
+            "This folder is not a Git repository yet: run 'git init' and commit, "
+            "because 'kit.py verify' and 'kit.py drift' read Git history."
+        )
     if include_tla and not has_tla_specs:
         next_steps.append(
             "No .tla specs found yet: .github/workflows/tla.yml fails closed until you "
@@ -1711,7 +1769,9 @@ def cmd_init(args: argparse.Namespace) -> int:
         if workflow_written:
             print(f"  workflow: {workflow_written}")
         if installed_skills:
-            print(f"  skills installed: {len(installed_skills)} (host={args.host})")
+            print(f"  skills installed: {len(installed_skills)}")
+            for root in skill_roots:
+                print(f"    {root}")
         print(f"  AGENTS.md: {agents_action} ({agents_path})")
         for step in next_steps:
             print(f"  next step: {step}")
@@ -2573,14 +2633,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--with",
         dest="with_layers",
         type=str,
-        default="all",
-        help="Layers to install: 'all' or comma-separated subset of tla,pbt,verify,guardrails (default: all).",
+        default=None,
+        help="Layers to install: 'all' or comma-separated subset of tla,pbt,verify,guardrails "
+        "(default: all; with --force, the installed layers).",
     )
     p_init.add_argument(
         "--host",
         choices=("default", "claude", "codex", "antigravity", "cursor", "all"),
-        default="default",
-        help="Agent skill destination layout (default: .agents/skills + .claude/skills).",
+        default=None,
+        help="Agent skill destination layout (default: .agents/skills + .claude/skills; "
+        "with --force, the folders that already hold kit skills).",
     )
     p_init.add_argument(
         "--force", action="store_true", help="Overwrite existing files."
