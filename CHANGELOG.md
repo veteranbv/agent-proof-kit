@@ -2,7 +2,7 @@
 
 All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are documented in this file.
 
-## [Unreleased]
+## [0.2.3] - 2026-12-25
 
 ### Fixed
 
