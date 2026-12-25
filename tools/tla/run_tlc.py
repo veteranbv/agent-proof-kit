@@ -1359,11 +1359,15 @@ def run_model_check(
             cmd.append(resolved_spec.name)
             return cmd
 
+        timed_out = (
+            f"TLC timed out after {timeout}s. Pass a longer --timeout (up to "
+            f"{MAX_TIMEOUT} seconds) or use smaller constants in the .cfg."
+        )
         for include_no_spec_te in attempts:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return _error_result(
-                    f"TLC timed out after {timeout}s.",
+                    timed_out,
                     status="timeout",
                     backend=backend_kind,
                     spec=resolved_spec,
@@ -1394,7 +1398,7 @@ def run_model_check(
             except subprocess.TimeoutExpired:
                 _terminate_process_group(proc)
                 return _error_result(
-                    f"TLC timed out after {timeout}s.",
+                    timed_out,
                     status="timeout",
                     backend=backend_kind,
                     spec=resolved_spec,

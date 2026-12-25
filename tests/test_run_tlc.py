@@ -605,6 +605,30 @@ class RunTlcErrorSummaryTests(unittest.TestCase):
         )
 
 
+class RunTlcTimeoutTests(unittest.TestCase):
+    def test_a_timeout_says_how_to_allow_more_time(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-test-timeout-") as td:
+            spec = Path(td) / "Demo.tla"
+            spec.write_text("---- MODULE Demo ----\n====\n", encoding="utf-8")
+            spec.with_suffix(".cfg").write_text("INIT Init\n", encoding="utf-8")
+            result = run_tlc.run_model_check(
+                spec=spec,
+                timeout=1,
+                prepared_backend={
+                    "ok": True,
+                    "backend": "jar",
+                    "prefix": ["/bin/sh", "-c", "sleep 30"],
+                },
+            )
+        self.assertEqual(result["status"], "timeout")
+        self.assertEqual(run_tlc.exit_code_for(result), 1)
+        self.assertEqual(
+            result["error_summary"],
+            "TLC timed out after 1s. Pass a longer --timeout (up to 600 seconds) "
+            "or use smaller constants in the .cfg.",
+        )
+
+
 class RunTlcCoverageParserTests(unittest.TestCase):
     def _run_mocked_tlc(
         self,
