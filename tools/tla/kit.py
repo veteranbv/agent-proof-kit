@@ -537,10 +537,14 @@ def _normalize_test_cmd(raw_cmd: Any) -> List[str]:
 
 
 def _run_test_cmd(cmd: Sequence[str], cwd: Path, timeout: int = 120) -> Dict[str, Any]:
+    # _parse_test_results reads plain text, and Python 3.14 colors unittest output.
+    env = {k: v for k, v in os.environ.items() if k not in COLOR_VARIABLES}
+    env["NO_COLOR"] = "1"
     try:
         proc = subprocess.run(
             list(cmd),
             cwd=str(cwd),
+            env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -562,6 +566,7 @@ def _run_test_cmd(cmd: Sequence[str], cwd: Path, timeout: int = 120) -> Dict[str
     }
 
 
+COLOR_VARIABLES = ("FORCE_COLOR", "PYTHON_COLORS", "CLICOLOR_FORCE")
 _UNITTEST_RAN_RE = re.compile(r"^Ran\s+(\d+)\s+tests?\s+in\b", re.MULTILINE)
 _UNITTEST_VERBOSE_RE = re.compile(
     r"^([A-Za-z_][A-Za-z0-9_]*)\s+\([^)]+\)(?:\n[^\n]+)?\s+\.\.\.\s+(ok|FAIL|ERROR|skipped\b.*)$",
@@ -2163,7 +2168,8 @@ def _find_untracked_tla_files(repo: Path, excludes: Sequence[str]) -> List[str]:
             ],
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
+            encoding=sys.getfilesystemencoding(),
+            errors="surrogateescape",
             timeout=15,
             check=False,
         )

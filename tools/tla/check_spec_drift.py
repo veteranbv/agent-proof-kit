@@ -76,21 +76,42 @@ class KitArgumentParser(argparse.ArgumentParser):
 
 
 def _run_git(repo: Path, args: List[str]) -> Tuple[int, str, str]:
-    proc = subprocess.run(
-        ["git", "--literal-pathspecs", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        timeout=GIT_TIMEOUT_SECONDS,
-        check=False,
-    )
+    """Run Git so that personal settings do not change what it prints."""
+    options = ["--literal-pathspecs", "-c", "log.showSignature=false"]
+    try:
+        proc = subprocess.run(
+            ["git", *options, "-C", str(repo), *args],
+            capture_output=True,
+            # A file name on Linux can hold any byte.
+            encoding=sys.getfilesystemencoding(),
+            errors="surrogateescape",
+            timeout=GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("git was not found. Install Git first.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"git {args[0]} took longer than {GIT_TIMEOUT_SECONDS} seconds."
+        ) from exc
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def _is_git_repo(repo: Path) -> bool:
-    rc, out, _ = _run_git(repo, ["rev-parse", "--show-toplevel"])
-    if rc != 0 or not out.strip():
-        return False
-    return Path(out.strip()).resolve() == repo.resolve()
+def _git_diff(repo: Path, args: List[str]) -> Tuple[int, str, str]:
+    """Compare two commits as Git does, not with the diff tool the user has set up."""
+    return _run_git(repo, ["diff", "--no-ext-diff", "--no-textconv", *args])
+
+
+def _why_not_repo_top(repo: Path) -> Optional[str]:
+    """Return None if repo is the top folder of a Git repository, or what is wrong."""
+    rc, out, err = _run_git(repo, ["rev-parse", "--show-toplevel"])
+    top = out.rstrip("\n")
+    if rc != 0 or not top:
+        return f"Git cannot use {repo}: {err.strip() or f'exit {rc}'}"
+    # samefile, because macOS accepts a path in another letter case.
+    if not os.path.samefile(top, repo):
+        return f"{repo} is inside the Git repository {top}. Pass --repo {top}"
+    return None
 
 
 def _normalize_rel_posix(path_str: str) -> str:
@@ -382,12 +403,9 @@ def check_spec(
     except ValueError:
         spec_label = str(spec_resolved)
 
-    if not _is_git_repo(repo_resolved):
-        return {
-            "spec": spec_label,
-            "status": "error",
-            "error": f"Not a git repository: {repo_resolved}",
-        }
+    repo_problem = _why_not_repo_top(repo_resolved)
+    if repo_problem is not None:
+        return {"spec": spec_label, "status": "error", "error": repo_problem}
     if not spec_resolved.is_file():
         return {
             "spec": spec_label,
@@ -651,10 +669,9 @@ def check_spec(
         assert spec_rel is not None
         # Ignore whitespace-only and blank-line-only spec diffs in PR mode, except
         # inside a string, where a space is part of the value.
-        rc_spec_diff, _, err_spec_diff = _run_git(
+        rc_spec_diff, _, err_spec_diff = _git_diff(
             repo_resolved,
             [
-                "diff",
                 "-w",
                 "-b",
                 "--ignore-blank-lines",
@@ -680,10 +697,9 @@ def check_spec(
 
         if covered:
             sorted_covered = sorted(covered)
-            rc_diff, out_diff, err_diff = _run_git(
+            rc_diff, out_diff, err_diff = _git_diff(
                 repo_resolved,
                 [
-                    "diff",
                     "-z",
                     "--name-only",
                     pr_merge_base,
@@ -756,12 +772,12 @@ def check_spec(
                 if "\t" in row:
                     sha, subject = row.split("\t", 1)
                     stale_commits.append({"sha": sha[:12], "subject": subject})
-        rc_diff, out_diff, _ = _run_git(
+        rc_diff, out_diff, _ = _git_diff(
             repo_resolved,
-            ["diff", "--name-only", sync_commit, "HEAD", "--", *sorted_covered],
+            ["-z", "--name-only", sync_commit, "HEAD", "--", *sorted_covered],
         )
         if rc_diff == 0:
-            diff_changed_files = [p.strip() for p in out_diff.splitlines() if p.strip()]
+            diff_changed_files = [p for p in out_diff.split("\0") if p]
         if rc != 0 and rc_diff != 0:
             return {
                 "spec": spec_label,
@@ -837,27 +853,39 @@ def run_drift_check(
     helper_modules: Sequence[str] = (),
 ) -> Tuple[Dict[str, Any], int]:
     """Run drift checks across a repository and return (payload, exit_code)."""
+    try:
+        return _run_drift_check(repo, specs, strict, pr_base, excludes, helper_modules)
+    except RuntimeError as exc:
+        return {"status": "error", "error": str(exc)}, 1
+
+
+def _run_drift_check(
+    repo: Path,
+    specs: Optional[Sequence[Path]],
+    strict: bool,
+    pr_base: Optional[str],
+    excludes: Sequence[str],
+    helper_modules: Sequence[str],
+) -> Tuple[Dict[str, Any], int]:
     resolved_repo = repo.resolve()
     if not resolved_repo.is_dir():
         return {"status": "error", "error": f"Repo directory not found: {repo}"}, 1
-    if not _is_git_repo(resolved_repo):
-        return {"status": "error", "error": f"Not a git repository: {repo}"}, 1
+    repo_problem = _why_not_repo_top(resolved_repo)
+    if repo_problem is not None:
+        return {"status": "error", "error": repo_problem}, 1
     if pr_base is not None:
         _, pr_base_err = _resolve_pr_merge_base(resolved_repo, pr_base)
         if pr_base_err is not None:
             return {"status": "error", "error": pr_base_err}, 1
 
-    try:
-        tracked_files, basename_index = _build_tracked_index(resolved_repo)
-        target_specs = (
-            list(specs)
-            if specs
-            else discover_specs(
-                resolved_repo, excludes=excludes, tracked_files=tracked_files
-            )
+    tracked_files, basename_index = _build_tracked_index(resolved_repo)
+    target_specs = (
+        list(specs)
+        if specs
+        else discover_specs(
+            resolved_repo, excludes=excludes, tracked_files=tracked_files
         )
-    except RuntimeError as exc:
-        return {"status": "error", "error": str(exc)}, 1
+    )
 
     helper_set = {_normalize_rel_posix(h) for h in helper_modules if h.strip()}
     line_count_cache: Dict[str, int] = {}
@@ -922,6 +950,11 @@ def run_drift_check(
     return payload, exit_code
 
 
+def _commit_list(shas: Sequence[str]) -> str:
+    more = f" and {len(shas) - 5} more" if len(shas) > 5 else ""
+    return f"commit{'s' if len(shas) > 1 else ''} {', '.join(shas[:5])}{more}"
+
+
 def format_text(payload: Dict[str, Any]) -> str:
     if "error" in payload and "specs" not in payload:
         return f"error: {payload['error']}"
@@ -944,7 +977,18 @@ def format_text(payload: Dict[str, Any]) -> str:
             lines.append(f"    {row['error']}")
         for item in row.get("broken_anchors") or []:
             lines.append(f"    {item['ref']}: {item['reason']}")
-    return "\n".join(lines)
+        for item in row.get("ambiguous_anchors") or []:
+            candidates = " or ".join(item["candidates"])
+            lines.append(f"    {item['ref']}: could be {candidates}")
+        if row["status"] == "unanchored":
+            lines.append("    names no tracked source file; add '\\* @covers: <path>'")
+        if row["status"] == "stale":
+            changed = ", ".join(row["diff_changed_files"] or row["covered_files"])
+            shas = [item["sha"] for item in row["stale_commits"]]
+            commits = f" ({_commit_list(shas)})" if shas else ""
+            lines.append(f"    {changed} changed after the spec{commits}")
+    # print() refuses the bytes of a file name that is not UTF-8.
+    return "\n".join(lines).encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def build_parser() -> argparse.ArgumentParser:

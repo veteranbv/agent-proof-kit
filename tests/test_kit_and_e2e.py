@@ -364,6 +364,16 @@ class KitDemoAndLockTests(unittest.TestCase):
                         self.assertTrue(mut["chart_written"])
                         self.assertNotEqual(mut["test_returncode"], 0)
 
+    def test_demo_does_not_depend_on_color_settings(self) -> None:
+        """Python 3.14 colors unittest output, which hid the failed test from the demo."""
+        colors = {"FORCE_COLOR": "1", "PYTHON_COLORS": "1", "CLICOLOR_FORCE": "1"}
+        with mock.patch.dict(os.environ, colors):
+            show = "import os; print([k for k in os.environ if 'COLOR' in k])"
+            result = kit._run_test_cmd([sys.executable, "-c", show], REPO_ROOT)
+            self.assertEqual(result["stdout"].strip(), "['NO_COLOR']")
+            proc = _run_kit(["demo", "--example", "redactor-pbt"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
     def test_lock_check_passes_on_repo_root(self) -> None:
         proc = _run_kit(["lock", "--repo", str(REPO_ROOT), "--check", "--json"])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -508,6 +518,27 @@ class KitDemoAndLockTests(unittest.TestCase):
                 checked = _run_kit(["verify", "--repo", str(repo), "--json"])
                 self.assertNotEqual(checked.returncode, 0, checked.stdout)
                 self.assertIn("ModelA.cfg line", checked.stdout)
+
+    def test_verify_reads_file_names_that_are_not_utf_8(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tla-names-") as td:
+            repo = Path(td) / "repo"
+            _create_two_model_repo(repo)
+            blob = _git(repo, "hash-object", "-w", "src/a.py")
+            subprocess.run(
+                ["git", "-C", str(repo), "update-index", "-z", "--index-info"],
+                input=f"100644 {blob}\tdocs/caf".encode() + b"\xe9.txt\0",
+                check=True,
+            )
+            _git(repo, "commit", "-m", "Add a Latin-1 file name")
+            proc = _run_kit(["verify", "--repo", str(repo), "--allow-missing-lock"])
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr[-300:])
+            # macOS cannot store such a name in a folder, so a stand-in for Git lists it.
+            stub = Path(td) / "bin" / "git"
+            stub.parent.mkdir()
+            stub.write_text("#!/bin/sh\nprintf 'caf\\351.txt\\0b.tla\\0'\n", "utf-8")
+            stub.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{stub.parent}:/usr/bin:/bin"}):
+                self.assertEqual(kit._find_untracked_tla_files(repo, []), ["b.tla"])
 
     def test_lock_enforcement_catches_delete_action_invariant_and_unregistered(
         self,
