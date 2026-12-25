@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from typing import Any, List, Tuple
@@ -301,6 +302,46 @@ class RepoHygieneTests(unittest.TestCase):
 
                 self.assertGreater(uses_count, 0, f"Expected uses: in {rel}")
                 self.assertGreater(run_count, 0, f"Expected run: in {rel}")
+
+    def test_ci_warns_when_upstream_has_rebuilt_tlc_1_8_0(self) -> None:
+        """Only that one cause may pass. The pull request did not cause it."""
+        text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8")
+        step = text.split("- name: Fetch and verify with TLC version\n", 1)[1]
+        body = step.split("run: |\n", 1)[1].split("\n\n", 1)[0]
+        mismatch = "error: Downloaded tla2tools.jar SHA-256 mismatch for v1.8.0"
+        offline = "error: Failed to download tla2tools.jar"
+        cases = (
+            ("1.8.0", mismatch, 1, 0, 0),
+            ("1.7.4", mismatch, 1, 0, 1),
+            ("1.8.0", offline, 1, 0, 1),
+            ("1.8.0", "", 0, 2, 2),
+            ("1.8.0", "", 0, 0, 0),
+        )
+        for version, message, fetch_code, verify_code, expected in cases:
+            with self.subTest(version=version, message=message, verify=verify_code):
+                with tempfile.TemporaryDirectory(prefix="tla-hygiene-ci-") as td:
+                    stub = Path(td) / "python3"
+                    stub.write_text(
+                        '#!/bin/sh\ncase "$*" in\n'
+                        f"*fetch-tlc*) echo '{message}' >&2; exit {fetch_code} ;;\n"
+                        f"*verify*) echo verified; exit {verify_code} ;;\nesac\nexit 9\n",
+                        encoding="utf-8",
+                    )
+                    stub.chmod(0o755)
+                    proc = subprocess.run(
+                        ["bash", "-e", "-c", textwrap.dedent(body)],
+                        cwd=td,
+                        env={"PATH": f"{td}:/usr/bin:/bin", "TLA_VERSION": version},
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                        check=False,
+                    )
+                self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
+                self.assertIn(message, proc.stderr)
+                self.assertEqual("::warning::" in proc.stdout, bool(message) and not expected)
+                self.assertEqual("verified" in proc.stdout, fetch_code == 0)
 
     def test_docs_clone_the_newest_release_in_the_changelog(self) -> None:
         changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
