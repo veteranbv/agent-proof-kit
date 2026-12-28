@@ -779,7 +779,9 @@ class VerificationHarness:
                 write_exclusive_text(log_path, proc_res.output)
 
                 err_msg: Optional[str] = launch_err
-                if err_msg is None and proc_res.returncode != spec.expected_exit_code:
+                if err_msg is None and proc_res.timed_out:
+                    err_msg = f"probe timed out after {self.timeout_seconds:g}s"
+                elif err_msg is None and proc_res.returncode != spec.expected_exit_code:
                     err_msg = (
                         f"expected exit code {spec.expected_exit_code}, "
                         f"got {proc_res.returncode}"

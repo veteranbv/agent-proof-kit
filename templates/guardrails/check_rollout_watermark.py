@@ -52,7 +52,8 @@ GIT_TIMEOUT_SECONDS = 15
 _FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 _PR_SUFFIX_RE = re.compile(r"\(#(\d+)\)\s*$")
 _ISO_DATE_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?$"
+    r"^(\d{4}-\d{2}-\d{2})"
+    r"(?:[T ](\d{2}:\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2})?)?$"
 )
 _HEALTHY_PROBE_STATES: FrozenSet[str] = frozenset(
     {"ok", "in_sync", "pass", "healthy", "clean"}
@@ -130,9 +131,25 @@ def _is_ancestor(repo_root: Path, ancestor_sha: str, descendant_sha: str) -> boo
 
 def _is_valid_iso_date(value: str) -> bool:
     clean = value.strip()
-    if not _ISO_DATE_RE.fullmatch(clean):
+    match = _ISO_DATE_RE.fullmatch(clean)
+    if match is None:
         return False
-    normalized = clean[:-1] + "+00:00" if clean.endswith("Z") else clean
+    date_part, hm_part, sec_part, frac_part, tz_part = match.groups()
+    normalized = date_part
+    if hm_part is not None:
+        normalized += f"T{hm_part}"
+        if sec_part is not None:
+            normalized += f":{sec_part}"
+            if frac_part is not None:
+                # Normalize fractional seconds to 6 digits for Python 3.9/3.10 fromisoformat.
+                normalized += f".{(frac_part + '000000')[:6]}"
+        if tz_part is not None:
+            if tz_part == "Z":
+                normalized += "+00:00"
+            elif len(tz_part) == 5:
+                normalized += f"{tz_part[:3]}:{tz_part[3:]}"
+            else:
+                normalized += tz_part
     try:
         datetime.fromisoformat(normalized)
     except ValueError:

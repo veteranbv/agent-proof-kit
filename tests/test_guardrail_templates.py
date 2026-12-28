@@ -315,12 +315,19 @@ class RolloutWatermarkTests(unittest.TestCase):
             wm_file = root / "watermark.json"
             wm_file.write_text(
                 json.dumps(
-                    {"commit": wm_sha, "deployed_at": "2026-12-28T12:00:00Z"},
+                    {
+                        "commit": wm_sha,
+                        "deployed_at": "2026-12-28T12:00:00.123456+00:00",
+                    },
                     indent=2,
                 )
                 + "\n",
                 encoding="utf-8",
             )
+            self.assertTrue(rw._is_valid_iso_date("2026-12-28T12:00:00.5Z"))
+            self.assertTrue(rw._is_valid_iso_date("2026-12-28T12:00:00.123456789Z"))
+            self.assertTrue(rw._is_valid_iso_date("2026-12-28T12:00:00+0000"))
+            self.assertFalse(rw._is_valid_iso_date("2026-02-30T12:00:00Z"))
 
             # Non-deployable commits (including prefix lookalike deployment-notes.md) stay in_sync.
             _commit_file(repo, "docs/guide.md", "notes\n", "docs update")

@@ -48,6 +48,44 @@ def _run_harness_cli(
     )
 
 
+def _pid_is_running(pid: int) -> bool:
+    """Return True if pid is still executing (excluding reaped or zombie states)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+    # On Linux containers whose PID 1 does not reap orphaned children, a killed
+    # descendant remains a zombie (state Z) for which os.kill(pid, 0) succeeds.
+    stat_path = Path(f"/proc/{pid}/stat")
+    if stat_path.is_file():
+        try:
+            stat_text = stat_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        rparen = stat_text.rfind(")")
+        if rparen != -1:
+            fields = stat_text[rparen + 1 :].split()
+            if fields and fields[0] in ("Z", "X", "x"):
+                return False
+        return True
+
+    proc = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return False
+    state = proc.stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
 class VerifyHarnessInvariantsTests(unittest.TestCase):
     def test_invariant_1_immutable_evidence_dir_and_exclusive_writes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="vh-inv1-") as td:
@@ -455,12 +493,10 @@ class VerifyHarnessInvariantsTests(unittest.TestCase):
 
             if pid_file.is_file():
                 grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
-                # Give kernel a brief moment to reap the killed grandchild.
+                # Give kernel a brief moment to terminate the killed grandchild.
                 alive = True
                 for _ in range(20):
-                    try:
-                        os.kill(grandchild_pid, 0)
-                    except ProcessLookupError:
+                    if not _pid_is_running(grandchild_pid):
                         alive = False
                         break
                     time.sleep(0.05)
@@ -505,9 +541,7 @@ class VerifyHarnessInvariantsTests(unittest.TestCase):
             bg_pid = int(bg_pid_file.read_text(encoding="utf-8").strip())
             alive = True
             for _ in range(20):
-                try:
-                    os.kill(bg_pid, 0)
-                except ProcessLookupError:
+                if not _pid_is_running(bg_pid):
                     alive = False
                     break
                 time.sleep(0.05)
@@ -670,6 +704,26 @@ class VerifyHarnessInvariantsTests(unittest.TestCase):
             )
             self.assertIn("detached diag", det_log)
             self.assertIn("OUTPUT TRUNCATED", det_log)
+
+            # 6. Timed-out probe always fails even when expected_exit_code == 124.
+            ev_t124 = root / "ev-timeout-124"
+            harness_t124 = vh.VerificationHarness(
+                evidence_dir=ev_t124,
+                cwd=root,
+                timeout_seconds=0.25,
+            )
+            sleep_124 = vh.ProbeSpec(
+                probe_id="sleep_expect_124",
+                description="Times out while expecting exit 124",
+                argv=("/bin/sh", "-c", "sleep 10"),
+                expected_exit_code=124,
+            )
+            summary_t124, rc_t124 = harness_t124.run([sleep_124])
+            self.assertEqual(rc_t124, 1)
+            self.assertFalse(summary_t124["ok"])
+            self.assertEqual(summary_t124["probes"][0]["status"], "fail")
+            self.assertTrue(summary_t124["probes"][0]["timed_out"])
+            self.assertIn("timed out", summary_t124["probes"][0]["error"])
 
 
 if __name__ == "__main__":
