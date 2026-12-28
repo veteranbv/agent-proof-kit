@@ -14,7 +14,7 @@ zero skill installation through `AGENTS.md` and `bin/proof-kit`.
 | Antigravity | `.agents/skills/` | `~/.gemini/config/skills/` | `AGENTS.md` | Manual |
 | Cursor | `.cursor/skills/` (via `--host cursor` or `all`) | `~/.cursor/skills/` | `AGENTS.md` | Manual |
 
-All nine skills in `skills/` are standard self-contained `SKILL.md` bundles
+All ten skills in `skills/` are standard self-contained `SKILL.md` bundles
 with YAML frontmatter, their own MIT `LICENSE`, and no platform-specific hooks
 or MCP servers.
 
@@ -26,10 +26,10 @@ any comma-separated combination of `tla`, `pbt`, `verify`, `guardrails`):
 - `tla`: `state-machine-audit`, `statechart`, `create-formal-verification-skill`, `maintain-formal-verification-skill`
 - `pbt`: `property-based-testing`
 - `verify`: `create-verification-skill`, `maintain-verification-skill`
-- `guardrails`: `correct`, `blast-radius`
+- `guardrails`: `correct`, `blast-radius`, `hardening-blitz`
 
 ```sh
-# Install all nine skills into a target repository
+# Install all ten skills into a target repository
 ./bin/proof-kit install-skills --project /path/to/your-repo
 
 # Install only PBT and guardrail skills

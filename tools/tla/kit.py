@@ -79,6 +79,7 @@ SKILL_LAYERS: Dict[str, Tuple[str, ...]] = {
     "guardrails": (
         "correct",
         "blast-radius",
+        "hardening-blitz",
     ),
 }
 
@@ -98,6 +99,7 @@ SKILL_NAMES: Tuple[str, ...] = (
     "maintain-verification-skill",
     "correct",
     "blast-radius",
+    "hardening-blitz",
 )
 
 SKILL_SYNC_PAIRS: Tuple[Tuple[str, str], ...] = (
@@ -219,9 +221,10 @@ def _render_agents_guidance_block(
     if "guardrails" in ordered_layers:
         lines.extend(
             [
-                "- **Repeated mistakes (2+ occurrences) and risky diffs (Guardrails):**",
-                "  run `correct` to enforce at the highest layer (architecture -> types -> lint/CI -> test -> docs)",
-                "  and `blast-radius` to prove the core safety assumption by running real code.",
+                "- **Repeated mistakes (2+ occurrences), risky diffs, and hardening waves (Guardrails):**",
+                "  run `correct` to enforce at the highest layer (architecture -> types -> lint/CI -> test -> docs),",
+                "  `blast-radius` to prove the core safety assumption by running real code,",
+                "  and `hardening-blitz` for multi-role hardening waves with worktree and deploy-wave caps.",
             ]
         )
     if skills:

@@ -187,6 +187,7 @@ jobs:
           test -f "${MODULAR_REPO}/.agents/skills/property-based-testing/SKILL.md"
           test -f "${MODULAR_REPO}/.agents/skills/correct/SKILL.md"
           test -f "${MODULAR_REPO}/.agents/skills/blast-radius/SKILL.md"
+          test -f "${MODULAR_REPO}/.agents/skills/hardening-blitz/SKILL.md"
           test ! -d "${MODULAR_REPO}/.agents/skills/state-machine-audit"
           test -f "${NODE_REPO}/.agents/skills/state-machine-audit/SKILL.md"
           test ! -d "${NODE_REPO}/.agents/skills/property-based-testing"
@@ -290,9 +291,9 @@ jobs:
 
       - name: Run ruff and mypy
         run: |
-          ruff format --check tools examples tests bin/proof-kit bin/tla-kit
-          ruff check tools examples tests bin/proof-kit bin/tla-kit
-          mypy --strict tools/tla examples/atomic-file-lock examples/redactor-pbt bin/proof-kit
+          ruff format --check tools examples tests templates/verify templates/guardrails bin/proof-kit bin/tla-kit
+          ruff check tools examples tests templates/verify templates/guardrails bin/proof-kit bin/tla-kit
+          mypy --strict tools/tla examples/atomic-file-lock examples/redactor-pbt templates/verify templates/guardrails bin/proof-kit
           mypy --strict bin/tla-kit
 
       - name: Verify vendored review evaluator

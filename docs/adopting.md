@@ -51,6 +51,22 @@ If you include `tla` in a repository that does not have any `.tla` specs yet,
 pair and `tla.lock.json`. For repositories without stateful protocols or lock
 races, omit `tla` (`--with pbt,verify,guardrails`).
 
+### Proof-Layer Tiering Rubric (Intentional vs. Accidental Skips)
+
+Not every repository needs all four proof layers. Match layer selection to
+failure risk so intentional skips are documented rather than mistaken for
+missing coverage:
+
+| Tier | Repository profile | Recommended `--with` selection | Intentional skips |
+| :--- | :--- | :--- | :--- |
+| Tier 1 | Stateful services, production infrastructure, deploy pipelines, lock/retry protocols, security boundaries | `--with all` (`tla,pbt,verify,guardrails`) | None |
+| Tier 2 | Libraries, CLIs, and stateless APIs without concurrency or crash-recovery state machines | `--with pbt,verify,guardrails` | Intentionally skips `tla` until locks, retries, or crash windows appear |
+| Tier 3 | Static sites, docs-only repositories, or small one-off scripts | Standard CI plus optional `--with verify` | Intentionally skips `tla` and `pbt`; adopt `correct` (`guardrails`) only if a mistake class recurs twice |
+
+Record any intentional layer omission in your repository `AGENTS.md` (along
+with the trigger condition that would promote the repo to a higher tier) so
+future audits distinguish deliberate tiering from accidental gaps.
+
 ## 2. Layer 1 (`tla`): Fetch `tla2tools.jar`, Write a Spec, and Lock
 
 Inside your target repository, check your environment and download the
@@ -108,6 +124,13 @@ Create a small `.tla` and `.cfg` pair next to the subsystem you want to guard
 2. **Omit `\* @sync-commit:` for in-repo specs.** GitHub squash-merge rewrites
    commit SHAs, so a hardcoded `@sync-commit:` breaks `main` on the very next
    clone. Leave it out for specs that live inside the repository.
+3. **Keep pure helpers outside `@covers:` state-machine modules.** Drift
+   detection tracks `@covers:` at file granularity, so any edit to a covered
+   file requires a substantive `.tla` change in the same pull request. Keep
+   pure formatting, naming, CLI rendering, or display helpers in a separate
+   sibling module (for example `src/formatting.py`) outside the covered
+   state-machine file (`src/lock.py`). That prevents noisy spec-drift alerts on
+   formatting edits while keeping transition and guard edits strictly gated.
 
 ```tla
 ---- MODULE JobQueue ----
@@ -160,12 +183,58 @@ Copy the starter templates that fit your language and stack from `templates/`:
   (pair it with `tests/test_*properties*.py` and replace the pip install line
   with your repo's pinned lockfile).
 - **Layer 3 (`verify`):** Use the installed `create-verification-skill` skill
-  (and `templates/verify/feature-map.template.md`) to generate a project-local
-  `.agents/skills/verify-<app>/SKILL.md` that launches, drives, captures proof
-  artifacts from, and cleans up your real CLI, API, daemon, or UI.
+  together with `templates/verify/feature-map.template.md` and
+  `templates/verify/verify_harness.py` (see `templates/verify/README.md`) to
+  generate a project-local `.agents/skills/verify-<app>/SKILL.md` that
+  launches, drives, captures immutable proof artifacts from, blocks external
+  CLIs during, and fail-closed cleans up your real CLI, API, daemon, or UI.
 - **Layer 4 (`guardrails`):** Use `correct` whenever a mistake class occurs
-  twice (tracking rules in `templates/guardrails/rule-enforcement-table.template.md`)
-  and `blast-radius` before merging small, risky, or shared-boundary diffs.
+  twice (tracking rules in `templates/guardrails/rule-enforcement-table.template.md`),
+  `blast-radius` before merging small, risky, or shared-boundary diffs, and
+  `hardening-blitz` when coordinating multi-role hardening waves with
+  `templates/guardrails/worktree_preflight.py` and
+  `templates/guardrails/check_rollout_watermark.py`.
+
+## Merged-vs-Deployed Rollout Watermark Pattern
+
+Merging a pull request to `main` proves code landed in Git, not that live
+targets are running it. When an agent hardening wave merges rapidly into a
+repository that deploys infrastructure, containers, or services, undeployed
+debt can accumulate silently across hosts.
+
+Use `templates/guardrails/check_rollout_watermark.py` to track merged commits
+touching deployable paths against a local or CI watermark JSON:
+
+```json
+{
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "deployed_at": "2026-12-28T20:00:00Z"
+}
+```
+
+Check pending deployable commits before launching each new Fixer wave:
+
+```sh
+python3 -I templates/guardrails/check_rollout_watermark.py \
+  --repo /path/to/your-repo \
+  --watermark /path/to/rollout-watermark.json \
+  --path deploy/ \
+  --path infra/ \
+  --threshold 5 \
+  --format text
+```
+
+- The checker walks first-parent history with `git log --first-parent -m` so
+  both squash merges and merge commits touching configured deployable prefixes
+  are counted accurately once per merge.
+- Missing watermarks, date-only watermarks, `--since-days` fallbacks, shallow
+  clones hiding watermark ancestry, non-ancestor watermarks, or unavailable
+  live probes report `status: "incomplete"` (`incomplete: true`, exit `1`) and
+  never collapse into `in_sync`.
+- When `pending_count` exceeds `--threshold` (default `5`), the checker sets
+  `pause_recommended: true` and exits `2`. Pause new Fixer waves, apply and
+  verify the queued deploys against live targets, advance the watermark JSON
+  to the verified commit SHA, and confirm `status: "in_sync"` before resuming.
 
 ## Declaring `helper_modules`
 

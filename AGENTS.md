@@ -19,8 +19,8 @@ Run all five checks from the repository root before opening or updating a pull r
 python3 -I tools/tla/kit.py verify
 python3 -I tools/tla/kit.py demo --example all
 python3 -m unittest discover -s tests
-ruff format --check tools examples tests bin/proof-kit bin/tla-kit
-ruff check tools examples tests bin/proof-kit bin/tla-kit
+ruff format --check tools examples tests templates/verify templates/guardrails bin/proof-kit bin/tla-kit
+ruff check tools examples tests templates/verify templates/guardrails bin/proof-kit bin/tla-kit
 ```
 
 If `tla2tools.jar` is not yet cached locally, run `./bin/proof-kit doctor --fetch` first.
@@ -29,14 +29,14 @@ If `tla2tools.jar` is not yet cached locally, run `./bin/proof-kit doctor --fetc
 
 - `bin/proof-kit`: Primary CLI wrapper around `python3 -I tools/tla/kit.py` (`bin/tla-kit` is retained as a backwards-compatible alias).
 - `tools/tla/`: Single source of truth for `kit.py`, `run_tlc.py`, `check_spec_drift.py`, `statechart.py`, and `tla2tools.lock.json`.
-- `skills/`: Nine self-contained agent skills grouped across four layers:
+- `skills/`: Ten self-contained agent skills grouped across four layers:
   - `tla`: `state-machine-audit`, `statechart`, `create-formal-verification-skill`, `maintain-formal-verification-skill`
   - `pbt`: `property-based-testing`
   - `verify`: `create-verification-skill`, `maintain-verification-skill`
-  - `guardrails`: `correct`, `blast-radius`
+  - `guardrails`: `correct`, `blast-radius`, `hardening-blitz`
 - `.agents/skills/verify-atomic-file-lock/`: Dogfooded repo-local verify skill for `examples/atomic-file-lock/`.
 - `examples/`: Runnable TLA+ and deterministic PBT examples (`atomic-file-lock`, `service-reload-rollback`, `redactor-pbt`), each with intentionally broken variants for mutation testing.
-- `templates/`: Starter templates for GitHub Actions workflows (`tla.yml`, `property-explore.yml`), PBT suites (`python-hypothesis`, `js-fast-check`, `go-fuzz`), empirical verification (`feature-map.template.md`), and mechanical guardrails (`rule-enforcement-table.template.md`).
+- `templates/`: Starter templates for GitHub Actions workflows (`tla.yml`, `property-explore.yml`), PBT suites (`python-hypothesis`, `js-fast-check`, `go-fuzz`), empirical verification (`feature-map.template.md`, `verify_harness.py`), and mechanical guardrails (`rule-enforcement-table.template.md`, `worktree_preflight.py`, `check_rollout_watermark.py`).
 - `docs/`: Adoption (`adopting.md`), fail-closed contract (`semantics.md`), and agent matrix (`agents.md`).
 - `tests/`: Unit, hygiene, and end-to-end integration test suite.
 
