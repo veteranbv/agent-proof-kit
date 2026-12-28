@@ -566,6 +566,61 @@ class VerifyHarnessInvariantsTests(unittest.TestCase):
                 cleaned, err = vh.cleanup_scratch_dir(leftover)
                 self.assertTrue(cleaned, err)
 
+            # 3. Exited probe leader with inherited-stdout child retains diagnostics on timeout.
+            ev_diag = root / "ev-diag"
+            harness_diag = vh.VerificationHarness(
+                evidence_dir=ev_diag,
+                cwd=root,
+                timeout_seconds=0.5,
+            )
+            diag_probe = vh.ProbeSpec(
+                probe_id="leader_exits_child_holds_pipe",
+                description="Prints diagnostic, spawns child holding stdout, then exits",
+                argv=(
+                    sys.executable,
+                    "-c",
+                    (
+                        "import subprocess, sys; "
+                        "print('important diagnosis', flush=True); "
+                        "subprocess.Popen(['sleep', '30']); "
+                        "sys.exit(0)"
+                    ),
+                ),
+            )
+            summary_diag, rc_diag = harness_diag.run([diag_probe])
+            self.assertEqual(rc_diag, 1)
+            self.assertTrue(summary_diag["probes"][0]["timed_out"])
+            diag_log = (ev_diag / "leader_exits_child_holds_pipe.log").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("important diagnosis", diag_log)
+            self.assertIn("[TIMEOUT", diag_log)
+
+            # 4. Undecodable binary bytes in probe output do not crash or lose evidence.
+            ev_bin = root / "ev-binary"
+            harness_bin = vh.VerificationHarness(
+                evidence_dir=ev_bin,
+                cwd=root,
+            )
+            bin_probe = vh.ProbeSpec(
+                probe_id="binary_output",
+                description="Writes invalid UTF-8 bytes to stdout",
+                argv=(
+                    sys.executable,
+                    "-c",
+                    "import os, sys; os.write(1, b'prefix\\xffsuffix\\n'); sys.exit(1)",
+                ),
+            )
+            summary_bin, rc_bin = harness_bin.run([bin_probe])
+            self.assertEqual(rc_bin, 1)
+            self.assertFalse(summary_bin["ok"])
+            self.assertTrue(summary_bin["scratch_cleaned"])
+            self.assertTrue((ev_bin / "summary.json").is_file())
+            bin_log = (ev_bin / "binary_output.log").read_text(encoding="utf-8")
+            self.assertIn("prefix", bin_log)
+            self.assertIn("suffix", bin_log)
+            self.assertIn("\ufffd", bin_log)
+
 
 if __name__ == "__main__":
     unittest.main()

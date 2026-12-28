@@ -416,6 +416,7 @@ def _terminate_process_group(
     proc: subprocess.Popen[str],
     *,
     grace_seconds: float = 3.0,
+    drain_output: bool = True,
 ) -> str:
     pgid = proc.pid
     try:
@@ -425,10 +426,12 @@ def _terminate_process_group(
 
     deadline = time.monotonic() + grace_seconds
     output = ""
-    if proc.poll() is None:
+    drained = not drain_output
+    if drain_output:
         remaining = max(0.0, deadline - time.monotonic())
         try:
             output, _ = proc.communicate(timeout=remaining)
+            drained = True
         except subprocess.TimeoutExpired:
             pass
 
@@ -441,9 +444,10 @@ def _terminate_process_group(
         except ProcessLookupError:
             pass
 
-    if proc.poll() is None:
-        tail, _ = proc.communicate()
-        output = f"{output}{tail}"
+    if not drained:
+        output, _ = proc.communicate()
+    elif proc.poll() is None:
+        proc.wait()
     return output
 
 
@@ -476,7 +480,8 @@ def run_bounded(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         start_new_session=True,
     )
     timed_out = False
@@ -484,17 +489,21 @@ def run_bounded(
         output, _ = proc.communicate(timeout=timeout_seconds)
         rc = proc.returncode if proc.returncode is not None else 1
         if _pgid_alive(proc.pid):
-            _terminate_process_group(proc, grace_seconds=grace_seconds)
+            _terminate_process_group(
+                proc, grace_seconds=grace_seconds, drain_output=False
+            )
     except subprocess.TimeoutExpired:
         timed_out = True
-        output = _terminate_process_group(proc, grace_seconds=grace_seconds)
+        output = _terminate_process_group(
+            proc, grace_seconds=grace_seconds, drain_output=True
+        )
         output = (
             f"{output}\n"
             f"[TIMEOUT after {timeout_seconds:g}s; terminated process group {proc.pid}]\n"
         )
         rc = 124
     except BaseException:
-        _terminate_process_group(proc, grace_seconds=grace_seconds)
+        _terminate_process_group(proc, grace_seconds=grace_seconds, drain_output=False)
         raise
     elapsed_ms = int((time.monotonic() - start) * 1000)
     return ProcessResult(
