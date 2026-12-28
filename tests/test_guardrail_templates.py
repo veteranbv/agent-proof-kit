@@ -425,6 +425,32 @@ class RolloutWatermarkTests(unittest.TestCase):
                     self.assertEqual(root_payload["pending_count"], 1)
                     self.assertEqual(root_payload["commits"][0]["files"], ["app.py"])
 
+            # Special filenames (quotes, backslashes, tabs) are parsed via -z without false in_sync.
+            special_repo = root / "special-names-repo"
+            special_wm_sha = _init_repo(special_repo)
+            special_name = 'deploy/a"b.yaml'
+            tab_name = "deploy/tab\tfile.yaml"
+            _commit_file(special_repo, special_name, "k: 1\n", "quoted name (#101)")
+            _commit_file(special_repo, tab_name, "k: 2\n", "tab name (#102)")
+            special_wm = root / "special-wm.json"
+            special_wm.write_text(
+                json.dumps({"commit": special_wm_sha}), encoding="utf-8"
+            )
+            sp_payload, sp_rc = rw.check_rollout_watermark(
+                special_repo,
+                deployable_paths=("deploy/",),
+                watermark_file=special_wm,
+                ref="main",
+                fail_on_pending=True,
+            )
+            self.assertEqual(sp_rc, 2, sp_payload)
+            self.assertEqual(sp_payload["status"], "pending")
+            self.assertEqual(sp_payload["pending_count"], 2)
+            reported_files = {
+                path for commit in sp_payload["commits"] for path in commit["files"]
+            }
+            self.assertEqual(reported_files, {special_name, tab_name})
+
     def test_incomplete_evidence_never_collapses_into_in_sync(self) -> None:
         with tempfile.TemporaryDirectory(prefix="rw-inc-") as td:
             root = Path(td).resolve()

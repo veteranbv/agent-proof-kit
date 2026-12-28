@@ -288,12 +288,13 @@ def _collect_first_parent_commits(
 ) -> List[Dict[str, Any]]:
     git_args: List[str] = [
         "log",
+        "-z",
         "--first-parent",
         "-m",
         "--no-renames",
         "--name-only",
         f"--max-count={fetch_limit}",
-        "--format=%x1e%H%x1f%h%x1f%cI%x1f%s",
+        "--format=tformat:%x1e%H%x1f%h%x1f%cI%x1f%s",
     ]
     if boundary_type in ("watermark_ref", "git_ref"):
         git_args.append(f"{boundary_value}..{target_sha}")
@@ -307,25 +308,44 @@ def _collect_first_parent_commits(
         detail = err.strip() or f"git log exited {rc}"
         raise RuntimeError(f"git log failed: {detail}")
 
+    parsed_records: List[Tuple[str, str, str, str, List[str]]] = []
+    current_header: Optional[Tuple[str, str, str, str]] = None
+    current_files: List[str] = []
+    expect_first_file = False
+
+    def _flush_current() -> None:
+        if current_header is not None:
+            parsed_records.append((*current_header, list(current_files)))
+
+    for token in out.split("\0"):
+        if not token:
+            continue
+        if token.startswith("\x1e"):
+            header = token[1:].split("\x1f", 3)
+            if len(header) == 4 and _FULL_SHA_RE.fullmatch(header[0].lower()):
+                _flush_current()
+                current_header = (header[0], header[1], header[2], header[3])
+                current_files = []
+                expect_first_file = True
+                continue
+        if current_header is None:
+            continue
+        # With `tformat:` + `-z`, Git emits a single leading newline before the
+        # first NUL-terminated path of each commit; strip only that separator so
+        # filenames containing spaces, tabs, quotes, or backslashes stay verbatim.
+        file_name = token[1:] if expect_first_file and token.startswith("\n") else token
+        expect_first_file = False
+        if file_name:
+            current_files.append(file_name)
+    _flush_current()
+
     commits: List[Dict[str, Any]] = []
     seen_shas: Set[str] = set()
-    for raw_record in out.split("\x1e"):
-        record = raw_record.strip()
-        if not record:
-            continue
-        lines = record.splitlines()
-        header = lines[0].split("\x1f", 3)
-        if len(header) != 4:
-            continue
-        full_sha, short_sha, merged_at, subject = header
+    for full_sha, short_sha, merged_at, subject, raw_files in parsed_records:
         if full_sha in seen_shas:
             continue
         touched = sorted(
-            {
-                line.strip()
-                for line in lines[1:]
-                if line.strip() and _matches_any_prefix(line.strip(), deployable_paths)
-            }
+            {path for path in raw_files if _matches_any_prefix(path, deployable_paths)}
         )
         if not touched:
             continue

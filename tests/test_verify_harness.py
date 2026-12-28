@@ -621,6 +621,56 @@ class VerifyHarnessInvariantsTests(unittest.TestCase):
             self.assertIn("suffix", bin_log)
             self.assertIn("\ufffd", bin_log)
 
+            # 5. Detached-session child holding stdout open cannot hang final drain forever.
+            detached_pid_file = root / "detached.pid"
+            ev_detached = root / "ev-detached"
+            harness_detached = vh.VerificationHarness(
+                evidence_dir=ev_detached,
+                cwd=root,
+                timeout_seconds=0.3,
+            )
+            detached_probe = vh.ProbeSpec(
+                probe_id="detached_session_child",
+                description="Spawns a new-session child inheriting stdout and exits",
+                argv=(
+                    sys.executable,
+                    "-c",
+                    (
+                        "import pathlib, subprocess, sys; "
+                        "print('detached diag', flush=True); "
+                        "p = subprocess.Popen(['sleep', '30'], start_new_session=True); "
+                        f"pathlib.Path({str(detached_pid_file)!r}).write_text(str(p.pid), encoding='utf-8'); "
+                        "sys.exit(0)"
+                    ),
+                ),
+            )
+            start_t = time.monotonic()
+            try:
+                summary_det, rc_det = harness_detached.run([detached_probe])
+            finally:
+                if detached_pid_file.is_file():
+                    try:
+                        os.kill(
+                            int(detached_pid_file.read_text(encoding="utf-8").strip()),
+                            9,
+                        )
+                    except (ProcessLookupError, ValueError):
+                        pass
+            elapsed_det = time.monotonic() - start_t
+            self.assertLess(
+                elapsed_det,
+                5.0,
+                f"detached-session child hung final drain for {elapsed_det:.2f}s",
+            )
+            self.assertEqual(rc_det, 1)
+            self.assertTrue(summary_det["scratch_cleaned"])
+            self.assertTrue((ev_detached / "summary.json").is_file())
+            det_log = (ev_detached / "detached_session_child.log").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("detached diag", det_log)
+            self.assertIn("OUTPUT TRUNCATED", det_log)
+
 
 if __name__ == "__main__":
     unittest.main()

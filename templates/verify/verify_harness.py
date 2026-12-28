@@ -131,6 +131,10 @@ class HarnessUsageError(ValueError):
     """Pre-flight validation error mapped to exit code 2 before scratch creation."""
 
 
+class ProbeLaunchError(OSError):
+    """Raised when a probe executable cannot be spawned by subprocess.Popen."""
+
+
 class _HarnessArgumentParser(argparse.ArgumentParser):
     """ArgumentParser normalizing CLI usage failures to exit code 2."""
 
@@ -405,11 +409,17 @@ def build_isolated_env(
 def _pgid_alive(pgid: int) -> bool:
     try:
         os.killpg(pgid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         return False
-    except PermissionError:
-        return True
     return True
+
+
+def _decode_partial_output(raw: object) -> str:
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", errors="replace")
+    if isinstance(raw, str):
+        return raw
+    return ""
 
 
 def _terminate_process_group(
@@ -417,37 +427,77 @@ def _terminate_process_group(
     *,
     grace_seconds: float = 3.0,
     drain_output: bool = True,
+    fallback_output: str = "",
 ) -> str:
     pgid = proc.pid
-    try:
-        os.killpg(pgid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
+    # Reap an already-exited leader before signaling so macOS does not return
+    # EPERM for a zombie-only process group.
+    proc.poll()
+    group_alive = _pgid_alive(pgid)
+    if group_alive:
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            group_alive = False
+    if proc.poll() is None and not group_alive:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
 
     deadline = time.monotonic() + grace_seconds
-    output = ""
+    output = fallback_output
     drained = not drain_output
-    if drain_output:
+    if drain_output and (group_alive or proc.poll() is None):
         remaining = max(0.0, deadline - time.monotonic())
         try:
             output, _ = proc.communicate(timeout=remaining)
             drained = True
-        except subprocess.TimeoutExpired:
-            pass
+        except subprocess.TimeoutExpired as exc:
+            captured = _decode_partial_output(exc.output)
+            if captured:
+                output = captured
 
-    while _pgid_alive(pgid) and time.monotonic() < deadline:
+    while group_alive and _pgid_alive(pgid) and time.monotonic() < deadline:
         time.sleep(0.05)
 
     if _pgid_alive(pgid):
         try:
             os.killpg(pgid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
+            pass
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
             pass
 
+    final_timeout = max(0.1, min(0.5, grace_seconds))
     if not drained:
-        output, _ = proc.communicate()
+        try:
+            output, _ = proc.communicate(timeout=final_timeout)
+        except subprocess.TimeoutExpired as exc:
+            captured = _decode_partial_output(exc.output)
+            if captured:
+                output = captured
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=final_timeout)
+            except subprocess.TimeoutExpired:
+                pass
+            output = (
+                f"{output}\n"
+                "[OUTPUT TRUNCATED: pipe remained open after process-group termination]\n"
+            )
     elif proc.poll() is None:
-        proc.wait()
+        try:
+            proc.wait(timeout=final_timeout)
+        except subprocess.TimeoutExpired:
+            pass
     return output
 
 
@@ -473,17 +523,20 @@ def run_bounded(
     if timeout_seconds <= 0:
         raise HarnessUsageError(f"timeout_seconds must be > 0, got {timeout_seconds}")
     start = time.monotonic()
-    proc = subprocess.Popen(
-        list(argv),
-        cwd=str(cwd),
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        encoding="utf-8",
-        errors="replace",
-        start_new_session=True,
-    )
+    try:
+        proc = subprocess.Popen(
+            list(argv),
+            cwd=str(cwd),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=True,
+        )
+    except OSError as exc:
+        raise ProbeLaunchError(exc.errno, exc.strerror or str(exc)) from exc
     timed_out = False
     try:
         output, _ = proc.communicate(timeout=timeout_seconds)
@@ -492,10 +545,13 @@ def run_bounded(
             _terminate_process_group(
                 proc, grace_seconds=grace_seconds, drain_output=False
             )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         timed_out = True
         output = _terminate_process_group(
-            proc, grace_seconds=grace_seconds, drain_output=True
+            proc,
+            grace_seconds=grace_seconds,
+            drain_output=True,
+            fallback_output=_decode_partial_output(exc.output),
         )
         output = (
             f"{output}\n"
@@ -708,9 +764,11 @@ class VerificationHarness:
                         env=env,
                         timeout_seconds=self.timeout_seconds,
                     )
-                except OSError as exc:
+                except ProbeLaunchError as exc:
                     launch_err = f"failed to launch probe: {exc}"
-                    launch_rc = 127 if isinstance(exc, FileNotFoundError) else 126
+                    launch_rc = (
+                        127 if isinstance(exc.__cause__, FileNotFoundError) else 126
+                    )
                     proc_res = ProcessResult(
                         returncode=launch_rc,
                         output=f"[LAUNCH ERROR] {exc}\n",
