@@ -295,10 +295,13 @@ jobs:
           mypy --strict tools/tla examples/atomic-file-lock examples/redactor-pbt bin/proof-kit
           mypy --strict bin/tla-kit
 
+      - name: Verify vendored review evaluator
+        run: python3 -I .github/scripts/test_review_contract.py
+
       - name: Run actionlint and zizmor
         run: |
-          actionlint .github/workflows/tla.yml .github/workflows/ci.yml templates/workflows/tla.yml templates/workflows/property-explore.yml
-          zizmor --offline .github/workflows/tla.yml .github/workflows/ci.yml templates/workflows/tla.yml templates/workflows/property-explore.yml
+          actionlint .github/workflows/*.yml templates/workflows/tla.yml templates/workflows/property-explore.yml
+          zizmor --offline .github/workflows/*.yml templates/workflows/tla.yml templates/workflows/property-explore.yml
 
       - name: Validate Mermaid diagrams
         run: |

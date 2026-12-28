@@ -301,8 +301,17 @@ class RepoHygieneTests(unittest.TestCase):
                         )
                     idx += 1
 
-                self.assertGreater(uses_count, 0, f"Expected uses: in {rel}")
+                # review-gate-retrigger intentionally never checks out code under
+                # issue_comment with actions: write.
+                if rel != ".github/workflows/review-gate-retrigger.yml":
+                    self.assertGreater(uses_count, 0, f"Expected uses: in {rel}")
                 self.assertGreater(run_count, 0, f"Expected run: in {rel}")
+                if rel != ".github/workflows/review-gate-trusted.yml":
+                    self.assertNotRegex(
+                        text,
+                        r"(?m)^\s*pull_request_target\s*:",
+                        f"{rel} must not trigger on pull_request_target",
+                    )
 
     def test_ci_warns_when_upstream_has_rebuilt_tlc_1_8_0(self) -> None:
         """Only that one cause may pass. The pull request did not cause it."""
