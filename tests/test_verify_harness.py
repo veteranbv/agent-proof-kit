@@ -475,6 +475,97 @@ class VerifyHarnessInvariantsTests(unittest.TestCase):
             self.assertTrue(doc_payload["ok"])
             self.assertTrue(doc_payload["scratch_cleaned"])
 
+    def test_background_child_terminated_on_normal_probe_exit_and_launch_error_persists_evidence(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="vh-review-fixes-") as td:
+            root = Path(td).resolve()
+
+            # 1. Background child with redirected stdio must be killed even when parent exits 0.
+            bg_pid_file = root / "bg.pid"
+            ev_bg = root / "ev-bg"
+            harness_bg = vh.VerificationHarness(
+                evidence_dir=ev_bg,
+                cwd=root,
+                timeout_seconds=10.0,
+            )
+            bg_probe = vh.ProbeSpec(
+                probe_id="exits_leaving_bg",
+                description="Spawns detached-stdio child and exits 0 immediately",
+                argv=(
+                    "/bin/sh",
+                    "-c",
+                    f"sleep 30 >/dev/null 2>&1 & echo $! > {bg_pid_file}; exit 0",
+                ),
+            )
+            summary_bg, rc_bg = harness_bg.run([bg_probe])
+            self.assertEqual(rc_bg, 0, summary_bg)
+            self.assertTrue(summary_bg["ok"])
+            self.assertTrue(bg_pid_file.is_file())
+            bg_pid = int(bg_pid_file.read_text(encoding="utf-8").strip())
+            alive = True
+            for _ in range(20):
+                try:
+                    os.kill(bg_pid, 0)
+                except ProcessLookupError:
+                    alive = False
+                    break
+                time.sleep(0.05)
+            self.assertFalse(
+                alive, f"background child PID {bg_pid} survived successful probe exit"
+            )
+
+            # 2. Missing executable and non-executable probe both persist log, summary.json,
+            #    and cleanup_error fail-closed instead of aborting with an empty evidence dir.
+            non_exec = root / "not_executable.sh"
+            non_exec.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+            non_exec.chmod(0o644)
+
+            ev_launch = root / "ev-launch"
+            retained: List[Path] = []
+
+            def failing_cleanup(scratch_dir: Path) -> Tuple[bool, Optional[str]]:
+                retained.append(scratch_dir)
+                return False, "simulated cleanup failure after launch error"
+
+            harness_launch = vh.VerificationHarness(
+                evidence_dir=ev_launch,
+                cwd=root,
+                cleanup_fn=failing_cleanup,
+            )
+            launch_probes = [
+                vh.ProbeSpec(
+                    probe_id="missing_bin",
+                    description="Missing executable",
+                    argv=(str(root / "no-such-binary"),),
+                    expected_exit_code=127,
+                ),
+                vh.ProbeSpec(
+                    probe_id="non_exec_bin",
+                    description="Non-executable script",
+                    argv=(str(non_exec),),
+                ),
+            ]
+            summary_launch, rc_launch = harness_launch.run(launch_probes)
+            self.assertEqual(rc_launch, 1)
+            self.assertFalse(summary_launch["ok"])
+            self.assertFalse(summary_launch["scratch_cleaned"])
+            self.assertEqual(
+                summary_launch["cleanup_error"],
+                "simulated cleanup failure after launch error",
+            )
+            self.assertEqual(summary_launch["counts"]["fail"], 2)
+            self.assertTrue((ev_launch / "summary.json").is_file())
+            self.assertTrue((ev_launch / "missing_bin.log").is_file())
+            self.assertTrue((ev_launch / "non_exec_bin.log").is_file())
+            for probe_entry in summary_launch["probes"]:
+                self.assertEqual(probe_entry["status"], "fail")
+                self.assertIn("failed to launch probe", probe_entry["error"])
+
+            for leftover in retained:
+                cleaned, err = vh.cleanup_scratch_dir(leftover)
+                self.assertTrue(cleaned, err)
+
 
 if __name__ == "__main__":
     unittest.main()

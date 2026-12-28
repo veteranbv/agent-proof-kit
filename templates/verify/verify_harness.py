@@ -483,6 +483,8 @@ def run_bounded(
     try:
         output, _ = proc.communicate(timeout=timeout_seconds)
         rc = proc.returncode if proc.returncode is not None else 1
+        if _pgid_alive(proc.pid):
+            _terminate_process_group(proc, grace_seconds=grace_seconds)
     except subprocess.TimeoutExpired:
         timed_out = True
         output = _terminate_process_group(proc, grace_seconds=grace_seconds)
@@ -689,22 +691,33 @@ class VerificationHarness:
                 os.chdir(str(self.cwd))
 
             for spec in probes:
-                proc_res = run_bounded(
-                    spec.argv,
-                    cwd=self.cwd,
-                    env=env,
-                    timeout_seconds=self.timeout_seconds,
-                )
+                launch_err: Optional[str] = None
+                try:
+                    proc_res = run_bounded(
+                        spec.argv,
+                        cwd=self.cwd,
+                        env=env,
+                        timeout_seconds=self.timeout_seconds,
+                    )
+                except OSError as exc:
+                    launch_err = f"failed to launch probe: {exc}"
+                    launch_rc = 127 if isinstance(exc, FileNotFoundError) else 126
+                    proc_res = ProcessResult(
+                        returncode=launch_rc,
+                        output=f"[LAUNCH ERROR] {exc}\n",
+                        elapsed_ms=0,
+                        timed_out=False,
+                    )
                 log_path = self.evidence_dir / f"{spec.probe_id}.log"
                 write_exclusive_text(log_path, proc_res.output)
 
-                err_msg: Optional[str] = None
-                if proc_res.returncode != spec.expected_exit_code:
+                err_msg: Optional[str] = launch_err
+                if err_msg is None and proc_res.returncode != spec.expected_exit_code:
                     err_msg = (
                         f"expected exit code {spec.expected_exit_code}, "
                         f"got {proc_res.returncode}"
                     )
-                elif spec.validator is not None:
+                elif err_msg is None and spec.validator is not None:
                     try:
                         spec.validator(proc_res, ctx)
                     except AssertionError as exc:

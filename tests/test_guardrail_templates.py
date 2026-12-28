@@ -403,6 +403,28 @@ class RolloutWatermarkTests(unittest.TestCase):
             self.assertEqual(len(pause_payload["commits"]), 1)
             self.assertNotEqual(base_sha, wm_sha)
 
+            # Repository-root prefixes '.' and './' match tracked files instead of false in_sync.
+            root_repo = root / "root-prefix-repo"
+            root_wm_sha = _init_repo(root_repo)
+            _commit_file(root_repo, "app.py", "print('v2')\n", "root change (#99)")
+            root_wm_file = root / "root-wm.json"
+            root_wm_file.write_text(
+                json.dumps({"commit": root_wm_sha}), encoding="utf-8"
+            )
+            for root_prefix in (".", "./"):
+                with self.subTest(root_prefix=root_prefix):
+                    root_payload, root_rc = rw.check_rollout_watermark(
+                        root_repo,
+                        deployable_paths=(root_prefix,),
+                        watermark_file=root_wm_file,
+                        ref="main",
+                        fail_on_pending=True,
+                    )
+                    self.assertEqual(root_rc, 2, root_payload)
+                    self.assertEqual(root_payload["status"], "pending")
+                    self.assertEqual(root_payload["pending_count"], 1)
+                    self.assertEqual(root_payload["commits"][0]["files"], ["app.py"])
+
     def test_incomplete_evidence_never_collapses_into_in_sync(self) -> None:
         with tempfile.TemporaryDirectory(prefix="rw-inc-") as td:
             root = Path(td).resolve()

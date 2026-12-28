@@ -30,7 +30,7 @@ import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import (
     Any,
     Dict,
@@ -143,13 +143,24 @@ def _normalize_deployable_paths(raw_paths: Sequence[str]) -> Tuple[str, ...]:
     cleaned: List[str] = []
     seen: Set[str] = set()
     for raw in raw_paths:
-        norm = raw.strip().replace("\\", "/")
-        while norm.startswith("./"):
-            norm = norm[2:]
-        if not norm or norm.startswith("/") or ".." in Path(norm).parts:
+        raw_clean = raw.strip().replace("\\", "/")
+        if not raw_clean or raw_clean.startswith("/"):
             raise ValueError(
                 f"Invalid deployable path prefix {raw!r}: expected repo-relative path"
             )
+        trailing_slash = raw_clean.endswith("/")
+        parsed = PurePosixPath(raw_clean)
+        if ".." in parsed.parts:
+            raise ValueError(
+                f"Invalid deployable path prefix {raw!r}: expected repo-relative path"
+            )
+        norm = parsed.as_posix()
+        if not norm:
+            raise ValueError(
+                f"Invalid deployable path prefix {raw!r}: expected repo-relative path"
+            )
+        if norm != "." and trailing_slash and not norm.endswith("/"):
+            norm = norm + "/"
         if norm not in seen:
             seen.add(norm)
             cleaned.append(norm)
@@ -159,6 +170,8 @@ def _normalize_deployable_paths(raw_paths: Sequence[str]) -> Tuple[str, ...]:
 
 
 def _path_matches_prefix(file_path: str, prefix: str) -> bool:
+    if prefix == ".":
+        return bool(file_path)
     if prefix.endswith("/"):
         return file_path.startswith(prefix)
     return file_path == prefix or file_path.startswith(prefix + "/")
