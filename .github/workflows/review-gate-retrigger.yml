@@ -79,6 +79,10 @@ jobs:
                 and (.pull_requests | length) == 0
                 and ((.display_title // "") == ("review-gate-trusted #" + $ENV.PR_NUMBER))))]
             | if length > 0 then [max_by(.id)] else [] end'
+          # Note: although `github.sha` inside a pull_request_target runner is the
+          # default-branch commit, the GitHub Actions workflow-runs REST API records
+          # the PR head commit in `workflow_runs[].head_sha`, so filtering by
+          # `head_sha=${head_sha}` returns the matching trusted gate run for this PR.
           trusted=$(gh api \
             "repos/${REPO}/actions/workflows/review-gate-trusted.yml/runs?head_sha=${head_sha}&event=pull_request_target&per_page=100" \
             --jq "${select_pr}")
