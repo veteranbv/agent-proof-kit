@@ -62,6 +62,28 @@ containing these sections with zero placeholders:
   must never delete captured evidence artifacts.
 - **Helpers**: any helper script is executable (`chmod +x`), bounded with
   explicit timeouts, and documented with its exact invocation in `SKILL.md`.
+  When authoring a Python verification harness, start from the stdlib-only
+  `templates/verify/verify_harness.py` template (see `templates/verify/README.md`),
+  which codifies six fail-closed invariants:
+  1. Immutable `--evidence-dir` (reject non-empty or non-directory paths with
+     exit `2` before creating scratch state; write logs and `summary.json`
+     exclusively via `open(..., "x")`).
+  2. Fail-closed scratch cleanup (never pass `ignore_errors=True` to `rmtree`;
+     record `cleanup_error` and require `scratch_cleaned` in `summary["ok"]`).
+  3. Optimize-safe probe assertions (`require(cond, msg)` raising
+     `AssertionError` instead of bare `assert`, plus stripping `PYTHONOPTIMIZE`
+     from child environments).
+  4. Pre-chdir path normalization (`.expanduser().resolve()` for jars, files,
+     and evidence dirs with exit `2` if an explicit jar is missing;
+     `os.path.abspath` rather than `.resolve()` for Python interpreters so
+     `.venv/bin/python` symlinks preserve `pyvenv.cfg`; and
+     `Path(tempfile.mkdtemp(...)).resolve()` for macOS `/var -> /private/var`
+     `O_NOFOLLOW` compatibility).
+  5. Isolated `PATH` and external CLI blockers (preserve runtime parent dirs
+     like `node` and venv `python`, prepend `exit 97` blocker shims with a log
+     file, and strip sensitive credential environment variables).
+  6. Bounded process-group teardown (`start_new_session=True`, `SIGTERM` then
+     `SIGKILL` strictly by process group ID).
 
 ## 3. Seed the Feature Map
 

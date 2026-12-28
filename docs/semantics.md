@@ -107,10 +107,16 @@ anchors. It reads line comments and block comments (`(* ... *)`) alike:
   `actions/checkout`, as `templates/workflows/tla.yml` does.
 - **PR mode (`--pr-base`) and whitespace-only rejection.** On a pull request,
   if any covered file changed in `merge-base..HEAD`, the corresponding `.tla`
-  spec must also be updated in that PR. Whitespace-only diffs on the `.tla`
+  spec must also carry a non-whitespace change in that PR. Whitespace-only diffs on the `.tla`
   file (such as adding a trailing space or blank line) are rejected with exit
   code `2` so a contributor or agent cannot bypass the drift check without a
   substantive spec review.
+- **File-level `@covers:` granularity and pure-helper separation.** Drift
+  checking intentionally operates at file granularity rather than guessing
+  which functions affect modeled state. Keep pure formatting, naming, and
+  display helpers outside state-machine modules listed in `@covers:` so pure
+  helper edits do not trigger noisy spec-drift alerts while state transitions
+  stay strictly guarded.
 
 ## Property-Based Testing and Mutant-Kill Semantics
 
@@ -141,6 +147,53 @@ endpoint in `chart.mmd`, rather than claiming to enumerate every failing state
 in the state space. Full-graph DOT export runs only when distinct states stay
 at or below `--max-states` (default `2000`).
 
+## Guardrail and Verification Harness Template Contracts
+
+The reusable stdlib-only templates under `templates/verify/` and
+`templates/guardrails/` follow the same fail-closed design:
+
+- **Empirical verification harness (`templates/verify/verify_harness.py`):**
+  - Exits `2` before creating any scratch state if `--evidence-dir` is
+    non-empty, is a file or broken symlink, or if an explicit `--jar` path is
+    missing. Writes every probe log and `summary.json` exclusively via
+    `open(..., "x")`.
+  - Removes scratch directories without `ignore_errors=True`, records
+    `cleanup_error`, and requires `scratch_cleaned` inside `summary["ok"]`.
+  - Uses `require(cond, msg)` (always raising `AssertionError` even under
+    `python3 -O` / `PYTHONOPTIMIZE=1`) and strips `PYTHONOPTIMIZE` plus
+    sensitive credential variables from child environments.
+  - Normalizes jars, files, and evidence dirs via `.expanduser().resolve()`
+    before `chdir`, normalizes Python interpreters via `os.path.abspath` (never
+    `.resolve()`) so `.venv/bin/python` symlinks preserve `pyvenv.cfg`, and
+    resolves `tempfile.mkdtemp(...)` for macOS `/var -> /private/var`
+    `O_NOFOLLOW` compatibility.
+  - Prepends external CLI blocker shims (`exit 97` plus log file) ahead of
+    preserved runtime parent dirs (`node`, venv `python`) on an isolated
+    `PATH`, failing the run (`exit 1`) if any blocker fires.
+  - Runs children in isolated process groups with bounded timeouts and
+    process-group teardown (`SIGTERM` then `SIGKILL`).
+- **Worktree and host pre-flight (`templates/guardrails/worktree_preflight.py`):**
+  - Counts secondary Git worktrees across `--repo` and `--scan-root`
+    (deduplicated by `--git-common-dir`, excluding primary checkouts and
+    prunable entries) against `--max-worktrees` (default `6`), checks free disk
+    floors, and probes swap usage via macOS `sysctl vm.swapusage` or Linux
+    `/proc/meminfo`.
+  - Exits `0` on pass, `2` on guardrail breach, and `1` on fail-closed probe or
+    usage errors (unreadable disk, failing Git/sysctl, missing `/proc/meminfo`
+    fields, or unsupported swap platforms).
+- **Merged-vs-deployed rollout watermark (`templates/guardrails/check_rollout_watermark.py`):**
+  - Walks `git log --first-parent -m` for configurable `--path` prefixes
+    against a JSON deploy watermark.
+  - Reports `status: "in_sync"` (exit `0`) only when an exact commit watermark
+    is verified as an ancestor of the target ref, zero matching commits follow
+    it, and optional live probes report no incomplete states.
+  - Reports `incomplete: true` (and `status: "incomplete"` with exit `1` when
+    zero commits are observed) for missing/invalid watermarks, date-only
+    watermarks, `--since-days` fallbacks, shallow/non-ancestor boundaries, or
+    unavailable live probes so unproven parity never looks like `in_sync`.
+  - Sets `pause_recommended: true` and exits `2` whenever `pending_count`
+    exceeds `--threshold` (default `5`).
+
 ## Honest Limits
 
 Be clear about what a green run across these layers does and does not establish:
@@ -162,5 +215,10 @@ Be clear about what a green run across these layers does and does not establish:
 - **Empirical verification proves observed behavior in the exercised runtime.**
   An isolated `verify-<app>` pass proves real code works against its tested
   fixtures and boundaries; it does not replace concurrency modeling or fuzzing.
+- **Proof-layer tiering is an explicit risk scope, not universal coverage.**
+  Intentionally skipping `tla` or `pbt` on a stateless site or small script
+  avoids ceremony while the repo stays simple; record intentional skips in
+  `AGENTS.md` and upgrade tiers as soon as concurrency, persistence, or
+  untrusted parsing is introduced.
 - **POSIX-only runner.** `tools/tla/` targets macOS and Linux POSIX shells and
   filesystem semantics. Native Windows paths and shells are not supported.

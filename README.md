@@ -6,7 +6,7 @@ AI coding agents write plausible code fast and skip subtle edge cases just as
 fast: lock races, overlapping redactor bugs, broken CLI flows, and repeated
 regressions that only live in prose docs. `agent-proof-kit` packages a
 stdlib-only Python runner, hardened GitHub Actions workflows, starter templates,
-and nine portable agent skills so agents verify work by failure mode and prove
+and ten portable agent skills so agents verify work by failure mode and prove
 every check fails on a real bug before merging.
 
 This kit grew out of a personal need hardening my own homelab and agentic
@@ -40,7 +40,7 @@ flowchart LR
     Code["Code Change / Subsystem"] --> L1["Layer 1: Formal TLA+<br/>Locks, retries, crash windows<br/>(fail-closed CI + lockfile)"]
     Code --> L2["Layer 2: Property Testing<br/>Parsers, redactors, validators<br/>(templates + explore CI)"]
     Code --> L3["Layer 3: Empirical Verify<br/>CLIs, APIs, daemons, UIs<br/>(verify-* skills + feature maps)"]
-    Code --> L4["Layer 4: Guardrails<br/>Repeated bugs & risky diffs<br/>(correct + blast-radius skills)"]
+    Code --> L4["Layer 4: Guardrails<br/>Repeated bugs, risky diffs &amp; blitzes<br/>(correct + blast-radius + hardening-blitz)"]
     L1 --> Gate["Verified Evidence Before Merge"]
     L2 --> Gate
     L3 --> Gate
@@ -159,7 +159,10 @@ starter files from [`templates/`](templates/):
 - `templates/pbt/go-fuzz/fuzz_template_test.go`
 - `templates/workflows/property-explore.yml` (weekly rotating-seed exploration)
 - `templates/verify/feature-map.template.md`
+- `templates/verify/verify_harness.py` (fail-closed empirical harness codifying six runtime invariants)
 - `templates/guardrails/rule-enforcement-table.template.md`
+- `templates/guardrails/worktree_preflight.py` (secondary worktree cap, disk floor, and swap pre-flight)
+- `templates/guardrails/check_rollout_watermark.py` (merged-vs-deployed watermark and operational pause check)
 
 See [docs/adopting.md](docs/adopting.md) for modular `--with` adoption,
 `helper_modules`, merge behavior in CI, and upgrading from `tla-agent-kit`
@@ -219,6 +222,7 @@ Full contract in [docs/semantics.md](docs/semantics.md).
 | `verify` | [`maintain-verification-skill`](skills/maintain-verification-skill/SKILL.md) | Keep a repo-local empirical verification skill and feature map aligned with source via live isolated passes |
 | `guardrails` | [`correct`](skills/correct/SKILL.md) | Group repeated mistakes (2+ occurrences) into classes and enforce at the highest layer that works, proven on a real past bug |
 | `guardrails` | [`blast-radius`](skills/blast-radius/SKILL.md) | Trace what a risky diff can break outside its patch and prove the key safety assumption by executing real code |
+| `guardrails` | [`hardening-blitz`](skills/hardening-blitz/SKILL.md) | Coordinate multi-role hardening waves with live headroom pre-flight, independent confirmation, isolated worktrees, 4-layer proof, serialized exact-SHA merges, and bounded deploy waves |
 
 | Agent | Project-local default (`init`) | User-global opt-in (`--user`) | No-install path |
 | --- | --- | --- | --- |
@@ -260,7 +264,7 @@ Huge thanks to the people whose work and voice made this possible:
   (`tla2tools.jar`, MIT License, downloaded at runtime with SHA-256 verification
   and never redistributed here).
 
-`property-based-testing`, the stdlib-only TLA+/PBT runner (`tools/tla/`),
+`property-based-testing`, `hardening-blitz`, the stdlib-only TLA+/PBT runner (`tools/tla/`),
 runnable examples, and starter templates are original MIT-licensed work in
 `agent-proof-kit`.
 

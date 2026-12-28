@@ -27,6 +27,7 @@ SKILL_NAMES: Tuple[str, ...] = (
     "maintain-verification-skill",
     "correct",
     "blast-radius",
+    "hardening-blitz",
 )
 
 PSTACK_ADAPTED_SKILLS: Tuple[str, ...] = (

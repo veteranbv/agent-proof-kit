@@ -19,7 +19,7 @@ The following eight skills in `agent-proof-kit` were adapted from `pstack`:
 - `skills/correct/SKILL.md` (adapted from `pstack/skills/correct`)
 - `skills/blast-radius/SKILL.md` (adapted from `pstack/skills/blast-radius`)
 
-`skills/property-based-testing/SKILL.md`, the Python toolchain under `tools/tla/`, the runnable examples under `examples/`, and the starter templates under `templates/` are original MIT-licensed work by `agent-proof-kit` contributors.
+`skills/property-based-testing/SKILL.md`, `skills/hardening-blitz/SKILL.md`, the Python toolchain under `tools/tla/`, the runnable examples under `examples/`, and the starter templates under `templates/` are original MIT-licensed work by `agent-proof-kit` contributors.
 
 ```text
 MIT License

@@ -1300,7 +1300,7 @@ class KitInstallSkillsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="proof-kit-modular-") as td:
             root = Path(td)
 
-            # 1. init --with pbt,guardrails skips tools/tla and workflow, installs only those 3 skills.
+            # 1. init --with pbt,guardrails skips tools/tla and workflow, installs only those 4 skills.
             pbt_repo = root / "pbt-only"
             pbt_repo.mkdir()
             proc_pbt = _run_kit(
@@ -1313,7 +1313,12 @@ class KitInstallSkillsTests(unittest.TestCase):
             self.assertIsNone(pbt_data["workflow"])
             self.assertFalse((pbt_repo / "tools" / "tla").exists())
             self.assertFalse((pbt_repo / ".github" / "workflows" / "tla.yml").exists())
-            expected_pbt_skills = {"property-based-testing", "correct", "blast-radius"}
+            expected_pbt_skills = {
+                "property-based-testing",
+                "correct",
+                "blast-radius",
+                "hardening-blitz",
+            }
             installed_agents = {
                 p.name for p in (pbt_repo / ".agents" / "skills").iterdir()
             }
@@ -1321,6 +1326,7 @@ class KitInstallSkillsTests(unittest.TestCase):
             agents_text = (pbt_repo / "AGENTS.md").read_text(encoding="utf-8")
             self.assertIn(kit.AGENTS_BEGIN_MARKER, agents_text)
             self.assertIn("property-based-testing", agents_text)
+            self.assertIn("hardening-blitz", agents_text)
             self.assertNotIn("state-machine-audit", agents_text)
 
             # 2. Legacy <!-- tla-agent-kit:begin --> block migrates cleanly on init --force.
