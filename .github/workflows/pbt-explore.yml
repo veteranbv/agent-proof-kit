@@ -1,0 +1,77 @@
+name: pbt-explore
+
+on:
+  schedule:
+    # Weekly Sunday 08:29 UTC; staggered from Monday tla.yml run.
+    - cron: '29 8 * * 0'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Optional non-negative integer seed to replay a prior run
+        required: false
+        default: ''
+        type: string
+      max_examples:
+        description: Positive integer example count per property (default 2000)
+        required: false
+        default: '2000'
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: pbt-explore-${{ github.event_name }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  explore-redactor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Run rotating-seed redactor PBT exploration
+        env:
+          INPUT_SEED: ${{ inputs.seed }}
+          INPUT_MAX_EXAMPLES: ${{ inputs.max_examples }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_SEED}" ]; then
+            case "${INPUT_SEED}" in
+              *[!0-9]*)
+                echo "::error::seed must be a non-negative integer"
+                exit 1
+                ;;
+            esac
+            seed="${INPUT_SEED}"
+          else
+            seed="$(python3 -I -c 'import secrets; print(secrets.randbits(63))')"
+          fi
+          max_examples="${INPUT_MAX_EXAMPLES:-2000}"
+          case "${max_examples}" in
+            ''|*[!0-9]*|0)
+              echo "::error::max_examples must be a positive integer"
+              exit 1
+              ;;
+          esac
+          echo "Running redactor PBT exploration: PBT_SEED=${seed} PBT_MAX_EXAMPLES=${max_examples}"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "## Redactor PBT Exploration"
+              echo "- Seed: \`${seed}\`"
+              echo "- Max examples: \`${max_examples}\`"
+              echo "- Reproduce locally: \`PBT_SEED=${seed} PBT_MAX_EXAMPLES=${max_examples} python3 -I -m unittest discover -s examples/redactor-pbt -p 'test_*.py' -v\`"
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          PBT_SEED="${seed}" PBT_MAX_EXAMPLES="${max_examples}" \
+            python3 -I -m unittest discover -s examples/redactor-pbt -p "test_*.py" -v
