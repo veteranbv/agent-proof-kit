@@ -302,6 +302,40 @@ class WorktreePreflightTests(unittest.TestCase):
 
 
 class RolloutWatermarkTests(unittest.TestCase):
+    def test_pending_count_independent_of_list_limit(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rw-count-") as td:
+            repo = Path(td) / "repo"
+            base = _init_repo(repo)
+            shas = [
+                _commit_file(repo, "deploy/app", str(i), f"deploy {i}")
+                for i in range(5)
+            ]
+            _commit_file(repo, "docs/guide", "notes", "docs only")
+
+            for since in (base, "2000-01-01T00:00:00Z"):
+                for limit in (1, 5):
+                    with self.subTest(since=since, limit=limit):
+                        payload, rc = rw.check_rollout_watermark(
+                            repo,
+                            deployable_paths=["deploy"],
+                            since=since,
+                            threshold=1,
+                            limit=limit,
+                        )
+                        self.assertEqual(payload["pending_count"], 5)
+                        self.assertEqual(
+                            [c["sha"] for c in payload["commits"]], shas[::-1][:limit]
+                        )
+                        self.assertEqual(payload["truncated"], limit < 5)
+                        self.assertTrue(payload["pause_recommended"])
+                        self.assertEqual(rc, 2)
+                        text = rw._format_text(payload)
+                        self.assertIn("pending=5,", text)
+                        if limit < 5:
+                            self.assertIn("Showing 1 of 5 pending commits", text)
+                        else:
+                            self.assertNotIn("Showing", text)
+
     def test_in_sync_first_parent_merges_prefix_boundaries_and_pause_threshold(
         self,
     ) -> None:
