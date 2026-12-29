@@ -301,8 +301,8 @@ def _collect_first_parent_commits(
     boundary_value: str,
     target_sha: str,
     deployable_paths: Sequence[str],
-    fetch_limit: int,
-) -> List[Dict[str, Any]]:
+    limit: int,
+) -> Tuple[int, List[Dict[str, Any]]]:
     git_args: List[str] = [
         "log",
         "-z",
@@ -310,7 +310,6 @@ def _collect_first_parent_commits(
         "-m",
         "--no-renames",
         "--name-only",
-        f"--max-count={fetch_limit}",
         "--format=tformat:%x1e%H%x1f%h%x1f%cI%x1f%s",
     ]
     if boundary_type in ("watermark_ref", "git_ref"):
@@ -367,6 +366,8 @@ def _collect_first_parent_commits(
         if not touched:
             continue
         seen_shas.add(full_sha)
+        if len(commits) >= limit:
+            continue
         pr_match = _PR_SUFFIX_RE.search(subject)
         pr_number = int(pr_match.group(1)) if pr_match else None
         commits.append(
@@ -380,7 +381,7 @@ def _collect_first_parent_commits(
                 "files_count": len(touched),
             }
         )
-    return commits
+    return len(seen_shas), commits
 
 
 def check_rollout_watermark(
@@ -491,49 +492,30 @@ def check_rollout_watermark(
         )
 
     commits: List[Dict[str, Any]] = []
-    truncated = False
     pending_count = 0
 
-    if boundary_type in ("watermark_ref", "git_ref") and boundary_value is not None:
-        if boundary_value != target_sha and not _is_ancestor(
-            repo, boundary_value, target_sha
-        ):
-            shallow_note = (
-                " (shallow clone may hide history)" if _is_shallow_repo(repo) else ""
-            )
-            incomplete_reasons.append(
-                f"boundary commit {boundary_value[:12]} is not an ancestor of "
-                f"{target_ref} ({target_sha[:12]}){shallow_note}"
-            )
-        else:
-            fetch_limit = max(limit, threshold) + 1
-            all_commits = _collect_first_parent_commits(
-                repo,
-                boundary_type=boundary_type,
-                boundary_value=boundary_value,
-                target_sha=target_sha,
-                deployable_paths=prefixes,
-                fetch_limit=fetch_limit,
-            )
-            pending_count = len(all_commits)
-            truncated = pending_count > limit
-            commits = all_commits[:limit]
-    elif (
-        boundary_type in ("watermark_date", "date", "since_days")
+    if (
+        boundary_type in ("watermark_ref", "git_ref")
         and boundary_value is not None
+        and boundary_value != target_sha
+        and not _is_ancestor(repo, boundary_value, target_sha)
     ):
-        fetch_limit = max(limit, threshold) + 1
-        all_commits = _collect_first_parent_commits(
+        shallow_note = (
+            " (shallow clone may hide history)" if _is_shallow_repo(repo) else ""
+        )
+        incomplete_reasons.append(
+            f"boundary commit {boundary_value[:12]} is not an ancestor of "
+            f"{target_ref} ({target_sha[:12]}){shallow_note}"
+        )
+    elif boundary_type is not None and boundary_value is not None:
+        pending_count, commits = _collect_first_parent_commits(
             repo,
             boundary_type=boundary_type,
             boundary_value=boundary_value,
             target_sha=target_sha,
             deployable_paths=prefixes,
-            fetch_limit=fetch_limit,
+            limit=limit,
         )
-        pending_count = len(all_commits)
-        truncated = pending_count > limit
-        commits = all_commits[:limit]
 
     incomplete = len(incomplete_reasons) > 0
     has_live_drift = len(live_drift_reasons) > 0
@@ -571,7 +553,7 @@ def check_rollout_watermark(
         "pending_count": pending_count,
         "pause_threshold": threshold,
         "pause_recommended": pause_recommended,
-        "truncated": truncated,
+        "truncated": pending_count > limit,
         "commits": commits,
     }
     return payload, exit_code
@@ -594,6 +576,10 @@ def _format_text(payload: Dict[str, Any]) -> str:
         lines.append(f"  live drift: {reason}")
     for reason in payload["incomplete_reasons"]:
         lines.append(f"  incomplete: {reason}")
+    if payload["truncated"]:
+        lines.append(
+            f"  Showing {len(payload['commits'])} of {payload['pending_count']} pending commits"
+        )
     for commit in payload["commits"]:
         pr_str = f" (#{commit['pr']})" if commit["pr"] is not None else ""
         lines.append(
