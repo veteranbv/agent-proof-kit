@@ -2,6 +2,20 @@
 
 All notable changes to `agent-proof-kit` (formerly `tla-agent-kit`) are documented in this file.
 
+## [0.3.0] - 2026-12-30
+
+### Added
+
+- `skills/hardening-blitz/SKILL.md`: six-phase multi-role hardening workflow covering provider headroom pre-flight, read-only Hunter discovery, Independent Confirmer triage, isolated Fixer worktrees with four-layer proof and mutant kill, exact-SHA merge gates, bounded live deploy waves, and the Proof-Layer Tiering Rubric.
+- `templates/verify/verify_harness.py` and `templates/verify/README.md`: portable stdlib-only empirical verification harness enforcing immutable evidence directories, fail-closed scratch cleanup, optimize-safe assertions, pre-chdir path normalization, isolated `PATH` with external CLI shims, and process-group teardown.
+- `templates/guardrails/worktree_preflight.py` and `templates/guardrails/check_rollout_watermark.py`: portable pre-flight checks for concurrent worktree, free disk, and swap thresholds plus first-parent merged-vs-deployed rollout watermark tracking.
+- Trusted exact-version `review-gate-trusted.yml` and `review-gate-retrigger.yml` workflows and weekly rotating-seed redactor PBT exploration (`pbt-explore.yml`).
+- Documentation in `docs/adopting.md` and `docs/semantics.md` for proof-layer tiering, rollout watermarks, `@covers:` helper separation, and template fail-closed contracts.
+
+### Fixed
+
+- `templates/guardrails/check_rollout_watermark.py` now counts every matching pending commit regardless of `--limit`, so high commit counts cannot hide behind a low display limit.
+
 ## [0.2.3] - 2026-12-25
 
 ### Fixed
